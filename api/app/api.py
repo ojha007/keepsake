@@ -1,0 +1,912 @@
+"""Keepsake web API (API Gateway HTTP API, payload v2). CloudFront serves it at /api on the app's domain.
+
+Sign-in (public)
+  GET    /api/auth/login?next=            -> WorkOS AuthKit
+  GET    /api/auth/callback               <- WorkOS; sets the session cookie
+  POST   /api/auth/logout
+
+Everyone signed in (always limited to their own household)
+  GET    /api/me                          who am I, household, iCloud accounts (names + status)
+  GET    /api/timeline?account=&before=   newest first
+  GET    /api/search?q=&account=          people + scene search
+  GET    /api/items/{id}                  details, preview, originals
+  POST   /api/items/{id}/restore          bring originals back from deep storage (<=12 h)
+  GET    /api/people?all=1                face groups
+  GET    /api/people/{id}/items?before=
+  PATCH  /api/people/{id}                 {name, aliases, hidden, me}
+  POST   /api/people/{id}/merge           {into}
+  GET    /api/items?ids=a,b               photo cards by id (map popups)
+  PUT    /api/items/{id}/favorite         / DELETE: your favourites
+  GET    /api/favorites
+  GET    /api/albums                      shared family albums
+  POST   /api/albums                      {name, item_ids?}
+  GET    /api/albums/{id}?before=         / PATCH {name, cover} / DELETE
+  POST   /api/albums/{id}/items           {item_ids}
+  DELETE /api/albums/{id}/items/{item}
+  GET    /api/map?account=                every photo with a location: [id, lat, lon, date]
+  GET    /api/memories?tz=660             "on this day" in past years (tz = minutes east of UTC)
+
+Admins (role owner/admin)
+  PATCH  /api/household                   {name}
+  GET    /api/accounts                    linked iCloud accounts with status and last run
+  POST   /api/accounts                    {name, apple_id, password}  -> starts linking
+  GET    /api/accounts/{id}
+  PATCH  /api/accounts/{id}               {name, keep_days, delete_from_icloud, paused}
+  DELETE /api/accounts/{id}               stop archiving (the archive itself is kept)
+  POST   /api/accounts/{id}/link          {password?}  reconnect
+  POST   /api/accounts/{id}/code          {code}       2FA code from the phone
+  POST   /api/accounts/{id}/run           archive now
+  GET    /api/accounts/{id}/runs          run history
+  GET    /api/members                     who can sign in
+  POST   /api/members                     {email, role}  invite (WorkOS emails them)
+  PATCH  /api/members/{email}             {role}
+  DELETE /api/members/{email}
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import secrets
+import time
+import traceback
+import urllib.parse
+from typing import Any
+
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+import auth
+import jobs
+import store
+from query import parse
+from store import client, table, to_dynamo
+
+URL_TTL = 3600
+PAGE = 60
+MAX_PEOPLE_CANDIDATES = 4000
+SCENE_TOP_K = 100
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+ADMIN_ROLES = {"owner", "admin"}
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, msg: str):
+        super().__init__(msg)
+        self.status, self.msg = status, msg
+
+
+def handler(event, context):
+    if "job" in event:  # async background job (self-invoked)
+        return run_job(event)
+    try:
+        method = event["requestContext"]["http"]["method"]
+        path = event.get("rawPath", "")
+        if path == "/api/auth/login" and method == "GET":
+            return auth.login(event)
+        if path == "/api/auth/callback" and method == "GET":
+            return auth.callback(event)
+        if method not in ("GET", "HEAD"):
+            # CSRF guard: browsers can't send custom headers cross-site without a CORS preflight, which we never allow
+            headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+            if headers.get("x-keepsake") != "1":
+                raise HttpError(403, "missing request header")
+        if path == "/api/auth/logout" and method == "POST":
+            return auth.logout(event)
+
+        user = auth.current_user(event)
+        qs = event.get("queryStringParameters") or {}
+        body = json.loads(event["body"]) if event.get("body") else {}
+        ctx = {**user, "admin": user["role"] in ADMIN_ROLES, "qs": qs, "body": body,
+               "fn": getattr(context, "invoked_function_arn", None)}
+        for m, pattern, fn, admin_only in ROUTES:
+            match = re.fullmatch(pattern, path)
+            if match and m == method:
+                if admin_only and not ctx["admin"]:
+                    raise HttpError(403, "Only family admins can do that")
+                return _json(200, fn(ctx, *(urllib.parse.unquote(g) for g in match.groups())))
+        raise HttpError(404, "not found")
+    except auth.AuthError as e:
+        return _json(e.status, {"error": e.msg})
+    except HttpError as e:
+        return _json(e.status, {"error": e.msg})
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        return _json(500, {"error": "Something went wrong"})
+
+
+def _json(status: int, data: Any) -> dict:
+    return {"statusCode": status, "headers": {"content-type": "application/json", "cache-control": "no-store"},
+            "body": json.dumps(data, default=str)}
+
+
+def _url(key: str, download_name: str | None = None) -> str:
+    params = {"Bucket": store.ARCHIVE_BUCKET, "Key": key}
+    if download_name:
+        params["ResponseContentDisposition"] = f'attachment; filename="{download_name}"'
+    return client("s3").generate_presigned_url("get_object", Params=params, ExpiresIn=URL_TTL)
+
+
+def _people_map(hid: str) -> dict[str, dict]:
+    return {p["id"]: p for p in store.list_people(hid)}
+
+
+def _card(item: dict, people: dict[str, dict], favs: set[str] | None = None) -> dict:
+    names = [people[p]["name"] for p in item.get("people", []) if p in people and people[p].get("name")]
+    return {"id": item["id"], "account": item["member"], "type": item["type"], "taken_at": item["taken_at"],
+            "duration": item.get("duration"), "thumb_url": _url(item["thumb"]), "people": names,
+            "w": item.get("width"), "h": item.get("height"), "archived": item.get("archived", True),
+            "fav": item["id"] in favs if favs is not None else False}
+
+
+def _favs(ctx) -> set[str]:
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(_fav_pk(ctx)), ProjectionExpression="item_id")
+    return {r["item_id"] for r in rows}
+
+
+def _fav_pk(ctx) -> str:
+    return f"FAV#{ctx['household']}#{ctx['email']}"
+
+
+def _cards(ctx, items: list[dict], people: dict | None = None) -> list[dict]:
+    people = people if people is not None else _people_map(ctx["household"])
+    favs = _favs(ctx)
+    return [_card(i, people, favs) for i in items]
+
+
+def _own_item(ctx, item_id: str) -> dict:
+    it = store.get_item(item_id)
+    if not it or it.get("household") != ctx["household"]:
+        raise HttpError(404, "not found")
+    return it
+
+
+def _own_person(ctx, pid: str) -> dict:
+    p = store.get_person(pid)
+    if not p or p.get("household") != ctx["household"] or p.get("merged_into"):
+        raise HttpError(404, "not found")
+    return p
+
+
+# ---------- me & household ----------
+def _account_summary(a: dict, full: bool) -> dict:
+    out = {"id": a["id"], "name": a["name"], "status": a.get("status"), "message": a.get("message", "")}
+    if full:
+        out.update({"apple_id": a["apple_id"], "keep_days": a.get("keep_days"), "paused": a.get("paused", False),
+                    "delete_from_icloud": a.get("delete_from_icloud", False), "last_run": a.get("last_run"),
+                    "show_recent": a.get("show_recent", True), "recent_synced": a.get("recent_synced"),
+                    "created": a.get("created")})
+    return out
+
+
+def me(ctx):
+    hh = store.get_household(ctx["household"]) or {"id": ctx["household"], "name": "Our family"}
+    accounts = sorted(store.list_accounts(ctx["household"]), key=lambda a: a.get("created", 0))
+    mine = next((p for p in store.list_people(ctx["household"]) if ctx["email"] in p.get("me_for", [])), None)
+    return {"email": ctx["email"], "role": ctx["role"], "admin": ctx["admin"],
+            "household": {"id": hh["id"], "name": hh["name"]},
+            "accounts": [_account_summary(a, False) for a in accounts],
+            "me_person": mine["id"] if mine else None,
+            "setup_needed": ctx["admin"] and not accounts}
+
+
+def household_update(ctx):
+    name = str(ctx["body"].get("name", "")).strip()[:60]
+    if not name:
+        raise HttpError(400, "Enter a name")
+    table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": "META"}, UpdateExpression="SET #n = :n",
+                        ExpressionAttributeNames={"#n": "name"}, ExpressionAttributeValues={":n": name})
+    return {"ok": True}
+
+
+# ---------- photos ----------
+def _accounts(ctx) -> list[str]:
+    ids = [a["id"] for a in store.list_accounts(ctx["household"])]
+    want = ctx["qs"].get("account")
+    if want and want != "all":
+        if want not in ids:
+            raise HttpError(400, "unknown account")
+        return [want]
+    return ids
+
+
+def _tl_key(ctx, aid: str) -> str:
+    return f"TL#{ctx['household']}#{aid}"
+
+
+def timeline(ctx):
+    before = ctx["qs"].get("before") or "9999"
+    items: list[dict] = []
+    for aid in _accounts(ctx):
+        r = table().query(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(_tl_key(ctx, aid)) & Key("gsi1sk").lt(before),
+                          ScanIndexForward=False, Limit=PAGE)
+        items += [store.from_dynamo(i) for i in r["Items"]]
+    items.sort(key=lambda i: i["gsi1sk"], reverse=True)
+    items = items[:PAGE]
+    return {"items": _cards(ctx, items), "next": items[-1]["gsi1sk"] if len(items) == PAGE else None}
+
+
+def search(ctx):
+    q = (ctx["qs"].get("q") or "").strip()
+    if not q:
+        return timeline(ctx)
+    hid = ctx["household"]
+    accounts = set(_accounts(ctx))
+    people = _people_map(hid)
+    p = parse(q, list(people.values()), ctx["email"])
+    note = 'Tip: open People and tap "This is me" on your face so "me" works in searches.' if p.unknown_me else None
+
+    scored: list[tuple[str, float]]
+    if p.person_ids:
+        sets = [store.person_item_ids(pid)[:MAX_PEOPLE_CANDIDATES] for pid in p.person_ids]
+        common = set(sets[0]).intersection(*map(set, sets[1:]))
+        ordered = [i for i in sets[0] if i in common]  # newest first
+        if p.text and ordered:
+            tv = store.embed_text(p.text)
+            vecs = store.get_vectors(ordered)
+            scored = sorted(((i, store.cosine(tv, v)) for i, v in vecs.items()), key=lambda x: x[1], reverse=True)
+        else:
+            scored = [(i, 0.0) for i in ordered]
+    elif p.text:
+        clauses: list[dict] = []
+        if len(accounts) == 1:
+            clauses.append({"member": {"$eq": next(iter(accounts))}})
+        if p.year:
+            clauses.append({"year": {"$eq": p.year}})
+        if p.videos_only:
+            clauses.append({"type": {"$eq": "video"}})
+        scored = store.query_vectors(store.embed_text(p.text), SCENE_TOP_K, store.household_filter(hid, *clauses))
+    elif p.year or p.videos_only:
+        return _filtered_timeline(ctx, accounts, p, people, note)
+    else:
+        scored = []
+
+    items = store.batch_get_items([i for i, _ in scored[:400]])
+    favs = _favs(ctx)
+    out = []
+    for i, _score in scored:
+        it = items.get(i)
+        if not it or it.get("household") != hid or it["member"] not in accounts:
+            continue
+        if p.year and not it["taken_at"].startswith(str(p.year)):
+            continue
+        if p.videos_only and it["type"] != "video":
+            continue
+        out.append(_card(it, people, favs))
+        if len(out) >= 200:
+            break
+    return {"items": out, "next": None, "note": note, "parsed": {
+        "people": [people[x].get("name") or "unnamed" for x in p.person_ids],
+        "text": p.text, "year": p.year, "videos_only": p.videos_only}}
+
+
+def _filtered_timeline(ctx, accounts, p, people, note):
+    out, before = [], (f"{p.year + 1}" if p.year else "9999")
+    lower = f"{p.year}" if p.year else "0"
+    for aid in accounts:
+        kw = {"IndexName": "gsi1", "ScanIndexForward": False,
+              "KeyConditionExpression": Key("gsi1pk").eq(_tl_key(ctx, aid)) & Key("gsi1sk").between(lower, before)}
+        while len(out) < 1000:
+            r = table().query(**kw)
+            out += [store.from_dynamo(i) for i in r["Items"] if not p.videos_only or i.get("type") == "video"]
+            if "LastEvaluatedKey" not in r:
+                break
+            kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
+    out.sort(key=lambda i: i["gsi1sk"], reverse=True)
+    return {"items": _cards(ctx, out[:200], people), "next": None, "note": note,
+            "parsed": {"people": [], "text": "", "year": p.year, "videos_only": p.videos_only}}
+
+
+def _file_status(key: str) -> dict:
+    name = key.rsplit("/", 1)[-1]
+    try:
+        h = client("s3").head_object(Bucket=store.ARCHIVE_BUCKET, Key=key)
+    except ClientError:
+        return {"name": name, "status": "missing"}
+    sc = h.get("StorageClass", "STANDARD")
+    restore = h.get("Restore", "")
+    info = {"name": name, "size": h["ContentLength"], "storage_class": sc}
+    if sc not in ("GLACIER", "DEEP_ARCHIVE"):
+        return {**info, "status": "available", "url": _url(key, name)}
+    if 'ongoing-request="true"' in restore:
+        return {**info, "status": "restoring"}
+    if 'ongoing-request="false"' in restore:
+        exp = re.search(r'expiry-date="([^"]+)"', restore)
+        return {**info, "status": "restored", "url": _url(key, name), "expires": exp.group(1) if exp else None}
+    return {**info, "status": "archived"}
+
+
+def item_detail(ctx, item_id):
+    it = _own_item(ctx, item_id)
+    people = _people_map(ctx["household"])
+    faces = [{"person_id": f["person_id"], "name": people.get(f["person_id"], {}).get("name", ""), "box": f["box"]}
+             for f in it.get("faces", [])]
+    files = [_file_status(f["key"]) for f in it.get("files", [])]
+    if not it.get("archived", True):  # recent photo: originals are still only in iCloud
+        files = [{**f, "status": "in_icloud"} if f["status"] == "missing" else f for f in files]
+    return {**_card(it, people, _favs(ctx)), "preview_url": _url(it["preview"]), "gps": it.get("gps"), "camera": it.get("camera"),
+            "video_url": _url(it["video"]) if it.get("video") else None,
+            "faces": faces, "files": files}
+
+
+def item_restore(ctx, item_id):
+    it = _own_item(ctx, item_id)
+    started = 0
+    for f in it.get("files", []):
+        if _file_status(f["key"])["status"] == "archived":
+            try:
+                client("s3").restore_object(Bucket=store.ARCHIVE_BUCKET, Key=f["key"], RestoreRequest={
+                    "Days": 7, "GlacierJobParameters": {"Tier": "Standard"}})
+                started += 1
+            except ClientError as e:
+                if e.response["Error"]["Code"] != "RestoreAlreadyInProgress":
+                    raise
+    return {"started": started, "message": "Restoring. Originals are usually ready within 12 hours and stay downloadable for 7 days."}
+
+
+# ---------- people ----------
+def people_list(ctx):
+    show_all = ctx["qs"].get("all") == "1"
+    out = []
+    for p in store.list_people(ctx["household"]):
+        if p.get("merged_into") or (p.get("hidden") and not show_all):
+            continue
+        if not show_all and not p.get("name") and p.get("face_count", 0) < 3:
+            continue  # hide one-off strangers unless asked
+        cover = p.get("cover")
+        out.append({"id": p["id"], "name": p.get("name", ""), "aliases": p.get("aliases", []),
+                    "hidden": p.get("hidden", False), "count": p.get("face_count", 0),
+                    "is_me": ctx["email"] in p.get("me_for", []),
+                    "cover_url": _url(cover["thumb"]) if cover else None, "cover_box": cover["box"] if cover else None})
+    out.sort(key=lambda x: (not x["name"], -x["count"]))
+    return {"people": out}
+
+
+def person_items(ctx, pid):
+    _own_person(ctx, pid)
+    ids = store.person_item_ids(pid)
+    before = ctx["qs"].get("before")
+    if before:
+        ids = ids[ids.index(before) + 1:] if before in ids else []
+    page = ids[:PAGE]
+    items = store.batch_get_items(page)
+    people = _people_map(ctx["household"])
+    return {"items": _cards(ctx, [items[i] for i in page if i in items], people), "next": page[-1] if len(ids) > PAGE else None}
+
+
+def person_update(ctx, pid):
+    p = _own_person(ctx, pid)
+    b = ctx["body"]
+    sets, vals = [], {}
+    if "name" in b:
+        sets.append("#n = :n"); vals[":n"] = str(b["name"]).strip()[:60]
+    if "aliases" in b:
+        sets.append("aliases = :a"); vals[":a"] = [str(a).strip()[:40] for a in b["aliases"] if str(a).strip()][:20]
+    if "hidden" in b:
+        sets.append("hidden = :h"); vals[":h"] = bool(b["hidden"])
+    if "me" in b:
+        if b["me"]:  # only one "me" person per user
+            for other in store.list_people(ctx["household"]):
+                if other["id"] != pid and ctx["email"] in other.get("me_for", []):
+                    table().update_item(Key={"pk": f"PERSON#{other['id']}", "sk": "META"}, UpdateExpression="SET me_for = :m",
+                                        ExpressionAttributeValues={":m": [e for e in other["me_for"] if e != ctx["email"]]})
+            me_for = sorted(set(p.get("me_for", []) + [ctx["email"]]))
+        else:
+            me_for = [e for e in p.get("me_for", []) if e != ctx["email"]]
+        sets.append("me_for = :m"); vals[":m"] = me_for
+    if not sets:
+        raise HttpError(400, "nothing to update")
+    kw = {"ExpressionAttributeNames": {"#n": "name"}} if "name" in b else {}
+    table().update_item(Key={"pk": f"PERSON#{pid}", "sk": "META"}, UpdateExpression="SET " + ", ".join(sets),
+                        ExpressionAttributeValues=vals, **kw)
+    return {"ok": True}
+
+
+def person_merge(ctx, pid):
+    into = (ctx["body"] or {}).get("into")
+    if not into or into == pid:
+        raise HttpError(400, "Choose a different person")
+    _own_person(ctx, pid)
+    _own_person(ctx, into)
+    # mark immediately so searches and the indexer follow the merge; move links in the background
+    table().update_item(Key={"pk": f"PERSON#{pid}", "sk": "META"}, UpdateExpression="SET merged_into = :i REMOVE gsi2pk",
+                        ExpressionAttributeValues={":i": into})
+    client("lambda").invoke(FunctionName=ctx["fn"], InvocationType="Event",
+                            Payload=json.dumps({"job": "merge", "from": pid, "into": into}).encode())
+    return {"ok": True}
+
+
+# ---------- iCloud accounts (admins) ----------
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:20].strip("-")
+    return s or "account"
+
+
+def _own_account(ctx, aid: str) -> dict:
+    a = store.get_account(ctx["household"], aid)
+    if not a:
+        raise HttpError(404, "not found")
+    return a
+
+
+def _save_password(ctx, aid: str, password: str) -> None:
+    client("ssm").put_parameter(Name=store.password_param(ctx["household"], aid), Value=password,
+                                Type="SecureString", Overwrite=True, Description="iCloud password (Keepsake)")
+
+
+def _start(account: dict, mode: str) -> None:
+    try:
+        arn = jobs.start(account, mode)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"level": "error", "msg": "task start failed", "error": str(e)}))
+        store.update_account(account["household"], account["id"], status="failed" if mode == "link" else account.get("status"),
+                             message="Couldn't start the job. Try again in a minute.")
+        raise HttpError(503, "Couldn't start the job. Try again in a minute.") from e
+    if mode == "link":
+        store.update_account(account["household"], account["id"], status="linking", message="Contacting Apple…",
+                             task=arn, link_started=store.now())
+    else:
+        store.update_account(account["household"], account["id"], last_run={"state": "starting", "started": store.now(), "task": arn})
+
+
+def accounts_list(ctx):
+    accounts = sorted(store.list_accounts(ctx["household"]), key=lambda a: a.get("created", 0))
+    return {"accounts": [_account_summary(a, True) for a in accounts]}
+
+
+def account_get(ctx, aid):
+    return _account_summary(_own_account(ctx, aid), True)
+
+
+def account_create(ctx):
+    b = ctx["body"]
+    name = str(b.get("name", "")).strip()[:40]
+    apple_id = str(b.get("apple_id", "")).strip().lower()
+    password = str(b.get("password", ""))
+    if not name:
+        raise HttpError(400, "Enter a name, e.g. Amir")
+    if not EMAIL_RE.match(apple_id):
+        raise HttpError(400, "Enter the Apple ID email address")
+    if not password:
+        raise HttpError(400, "Enter the Apple ID password")
+    existing = store.list_accounts(ctx["household"])
+    if any(a["apple_id"] == apple_id for a in existing):
+        raise HttpError(409, "That Apple ID is already linked")
+    aid, n = _slug(name), 2
+    while any(a["id"] == aid for a in existing):
+        aid, n = f"{_slug(name)[:17]}-{n}", n + 1
+    hid = ctx["household"]
+    account = {"pk": f"HH#{hid}", "sk": f"ACCOUNT#{aid}", "gsi2pk": "ACCOUNTS", "gsi2sk": f"{hid}#{aid}",
+               "id": aid, "household": hid, "name": name, "apple_id": apple_id, "status": "new", "message": "",
+               "keep_days": jobs.DEFAULT_KEEP_DAYS, "delete_from_icloud": False, "created": store.now(),
+               "created_by": ctx["email"]}
+    _save_password(ctx, aid, password)
+    table().put_item(Item=account)
+    _start(account, "link")
+    return _account_summary(store.get_account(hid, aid), True)
+
+
+def account_update(ctx, aid):
+    _own_account(ctx, aid)
+    b, fields = ctx["body"], {}
+    if "name" in b:
+        name = str(b["name"]).strip()[:40]
+        if not name:
+            raise HttpError(400, "Enter a name")
+        fields["name"] = name
+    if "keep_days" in b:
+        days = int(b["keep_days"])
+        if not 30 <= days <= 3650:
+            raise HttpError(400, "Keep between 30 days and 10 years in iCloud")
+        fields["keep_days"] = days
+    if "delete_from_icloud" in b:
+        fields["delete_from_icloud"] = bool(b["delete_from_icloud"])
+    if "paused" in b:
+        fields["paused"] = bool(b["paused"])
+    if "show_recent" in b:
+        fields["show_recent"] = bool(b["show_recent"])
+    if not fields:
+        raise HttpError(400, "nothing to update")
+    store.update_account(ctx["household"], aid, **fields)
+    return _account_summary(store.get_account(ctx["household"], aid), True)
+
+
+def account_delete(ctx, aid):
+    _own_account(ctx, aid)
+    try:
+        client("ssm").delete_parameter(Name=store.password_param(ctx["household"], aid))
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "ParameterNotFound":
+            raise
+    table().delete_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ACCOUNT#{aid}"})
+    return {"ok": True, "message": "Stopped archiving this account. Photos already archived are kept."}
+
+
+def account_link(ctx, aid):
+    a = _own_account(ctx, aid)
+    if a.get("status") in ("linking", "needs_code", "verifying") and store.now() - a.get("link_started", 0) < 900:
+        raise HttpError(409, "Already connecting. Check your phone for the code.")
+    if ctx["body"].get("password"):
+        _save_password(ctx, aid, str(ctx["body"]["password"]))
+    _start(a, "link")
+    return _account_summary(store.get_account(ctx["household"], aid), True)
+
+
+def account_code(ctx, aid):
+    a = _own_account(ctx, aid)
+    code = re.sub(r"\s+", "", str(ctx["body"].get("code", "")))
+    if not re.fullmatch(r"\d{6}", code):
+        raise HttpError(400, "Enter the 6-digit code")
+    if a.get("status") != "needs_code":
+        raise HttpError(409, "Apple isn't waiting for a code right now")
+    store.update_account(ctx["household"], aid, pending_code=code, status="verifying", message="Checking the code…")
+    return _account_summary(store.get_account(ctx["household"], aid), True)
+
+
+def account_run(ctx, aid):
+    a = _own_account(ctx, aid)
+    if a.get("status") != "linked":
+        raise HttpError(409, "Connect this iCloud account first")
+    if (a.get("last_run") or {}).get("state") in ("starting", "running"):
+        raise HttpError(409, "An archive run is already in progress")
+    _start(a, "archive")
+    return _account_summary(store.get_account(ctx["household"], aid), True)
+
+
+# ---------- family members (admins) ----------
+def members_list(ctx):
+    members = store.list_members(ctx["household"])
+    order = {"owner": 0, "admin": 1, "member": 2}
+    members.sort(key=lambda m: (order.get(m["role"], 3), m["email"]))
+    return {"members": [{"email": m["email"], "role": m["role"], "status": m.get("status", "invited"),
+                         "name": m.get("first_name", ""), "last_seen": m.get("last_seen")} for m in members]}
+
+
+def member_invite(ctx):
+    email = str(ctx["body"].get("email", "")).strip().lower()
+    role = ctx["body"].get("role", "member")
+    if not EMAIL_RE.match(email):
+        raise HttpError(400, "Enter a valid email address")
+    if role not in ("admin", "member"):
+        raise HttpError(400, "Role must be admin or member")
+    other = store.household_of(email)
+    if other == ctx["household"]:
+        raise HttpError(409, "They already have access")
+    if other:
+        raise HttpError(409, "That email already belongs to another Keepsake family")
+    store.put_member(ctx["household"], email, role, invited_by=ctx["email"])
+    message = f"Invitation sent to {email}"
+    try:
+        auth.send_invitation(email, ctx.get("user_id"))
+    except auth.AuthError:
+        message = f"{email} can now sign in. (The invitation email couldn't be sent, so share the link with them.)"
+    return {"ok": True, "message": message}
+
+
+def member_update(ctx, email):
+    email = email.lower()
+    m = store.get_member(ctx["household"], email)
+    role = ctx["body"].get("role")
+    if not m:
+        raise HttpError(404, "not found")
+    if role not in ("admin", "member"):
+        raise HttpError(400, "Role must be admin or member")
+    if m["role"] == "owner" or email == ctx["email"]:
+        raise HttpError(400, "You can't change that person's role")
+    table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"MEMBER#{email}"}, UpdateExpression="SET #r = :r",
+                        ExpressionAttributeNames={"#r": "role"}, ExpressionAttributeValues={":r": role})
+    return {"ok": True}
+
+
+def member_remove(ctx, email):
+    email = email.lower()
+    m = store.get_member(ctx["household"], email)
+    if not m:
+        raise HttpError(404, "not found")
+    if m["role"] == "owner" or email == ctx["email"]:
+        raise HttpError(400, "You can't remove that person")
+    store.delete_member(ctx["household"], email)  # their sessions stop working on the next request
+    return {"ok": True}
+
+
+def account_runs(ctx, aid):
+    _own_account(ctx, aid)
+    rows = table().query(KeyConditionExpression=Key("pk").eq(f"HH#{ctx['household']}") & Key("sk").begins_with(f"RUN#{aid}#"),
+                         ScanIndexForward=False, Limit=24)["Items"]
+    keep = ("state", "started", "finished", "files", "message", "exit_code")
+    return {"runs": [{k: v for k, v in store.from_dynamo(r).items() if k in keep} for r in rows]}
+
+
+# ---------- favourites (per person) ----------
+def items_batch(ctx):
+    ids = [i for i in (ctx["qs"].get("ids") or "").split(",") if re.fullmatch(r"[0-9a-f]{20}", i)][:100]
+    items = store.batch_get_items(ids)
+    mine = [items[i] for i in ids if i in items and items[i].get("household") == ctx["household"]]
+    return {"items": _cards(ctx, mine)}
+
+
+def favorite_set(ctx, item_id):
+    it = _own_item(ctx, item_id)
+    table().put_item(Item={"pk": _fav_pk(ctx), "sk": f"ITEM#{item_id}", "item_id": item_id, "taken_at": it["taken_at"], "added": store.now()})
+    return {"ok": True, "fav": True}
+
+
+def favorite_unset(ctx, item_id):
+    table().delete_item(Key={"pk": _fav_pk(ctx), "sk": f"ITEM#{item_id}"})
+    return {"ok": True, "fav": False}
+
+
+def favorites(ctx):
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(_fav_pk(ctx)))
+    rows.sort(key=lambda r: r.get("taken_at", ""), reverse=True)
+    items = store.batch_get_items([r["item_id"] for r in rows])
+    return {"items": _cards(ctx, [items[r["item_id"]] for r in rows if r["item_id"] in items]), "next": None}
+
+
+# ---------- albums (shared by the household) ----------
+def _own_album(ctx, album_id: str) -> dict:
+    a = store.get(f"HH#{ctx['household']}", f"ALBUM#{album_id}")
+    if not a:
+        raise HttpError(404, "not found")
+    return a
+
+
+def _album_cover(album: dict) -> str | None:
+    cover = album.get("cover_item")
+    it = store.get_item(cover) if cover else None
+    return _url(it["thumb"]) if it else None
+
+
+def albums_list(ctx):
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"HH#{ctx['household']}") & Key("sk").begins_with("ALBUM#"))
+    rows.sort(key=lambda a: a.get("updated", a.get("created", 0)), reverse=True)
+    return {"albums": [{"id": a["id"], "name": a["name"], "count": a.get("count", 0), "cover_url": _album_cover(a),
+                        "created_by": a.get("created_by")} for a in rows]}
+
+
+def album_create(ctx):
+    name = str(ctx["body"].get("name", "")).strip()[:80]
+    if not name:
+        raise HttpError(400, "Give the album a name")
+    album_id = secrets.token_hex(6)
+    table().put_item(Item={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}", "id": album_id, "name": name,
+                           "count": 0, "created_by": ctx["email"], "created": store.now(), "updated": store.now()})
+    if ctx["body"].get("item_ids"):
+        _album_add(ctx, album_id, ctx["body"]["item_ids"])
+    return {"id": album_id, "name": name}
+
+
+def _album_add(ctx, album_id: str, item_ids: list) -> int:
+    ids = [i for i in item_ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{20}", i)][:500]
+    items = store.batch_get_items(ids)
+    added = 0
+    for i in ids:
+        it = items.get(i)
+        if not it or it.get("household") != ctx["household"]:
+            continue
+        try:
+            table().put_item(Item={"pk": f"ALBUM#{album_id}", "sk": f"ITEM#{i}", "item_id": i, "taken_at": it["taken_at"],
+                                   "added_by": ctx["email"], "added": store.now()}, ConditionExpression="attribute_not_exists(pk)")
+            added += 1
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+    if added:
+        first = next(i for i in ids if i in items)
+        table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"},
+                            UpdateExpression="ADD #c :n SET updated = :t, cover_item = if_not_exists(cover_item, :i)",
+                            ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":n": added, ":t": store.now(), ":i": first})
+    return added
+
+
+def album_get(ctx, album_id):
+    a = _own_album(ctx, album_id)
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"ALBUM#{album_id}"))
+    rows.sort(key=lambda r: r.get("taken_at", ""), reverse=True)
+    before = ctx["qs"].get("before")
+    if before:
+        rows = [r for r in rows if r.get("taken_at", "") < before]
+    page = rows[:PAGE * 2]
+    items = store.batch_get_items([r["item_id"] for r in page])
+    cards = _cards(ctx, [items[r["item_id"]] for r in page if r["item_id"] in items])
+    return {"album": {"id": a["id"], "name": a["name"], "count": a.get("count", 0), "created_by": a.get("created_by")},
+            "items": cards, "next": page[-1]["taken_at"] if len(rows) > len(page) else None}
+
+
+def album_update(ctx, album_id):
+    _own_album(ctx, album_id)
+    b, sets, vals = ctx["body"], [], {}
+    if "name" in b:
+        name = str(b["name"]).strip()[:80]
+        if not name:
+            raise HttpError(400, "Give the album a name")
+        sets.append("#n = :n"); vals[":n"] = name
+    if "cover" in b:
+        _own_item(ctx, str(b["cover"]))
+        sets.append("cover_item = :c"); vals[":c"] = str(b["cover"])
+    if not sets:
+        raise HttpError(400, "nothing to update")
+    table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"}, UpdateExpression="SET " + ", ".join(sets),
+                        ExpressionAttributeValues=vals, **({"ExpressionAttributeNames": {"#n": "name"}} if "name" in b else {}))
+    return {"ok": True}
+
+
+def album_delete(ctx, album_id):
+    _own_album(ctx, album_id)
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"ALBUM#{album_id}"))
+    with table().batch_writer() as bw:
+        for r in rows:
+            bw.delete_item(Key={"pk": r["pk"], "sk": r["sk"]})
+    table().delete_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"})
+    return {"ok": True, "message": "Album deleted. The photos themselves are kept."}
+
+
+def album_add_items(ctx, album_id):
+    _own_album(ctx, album_id)
+    added = _album_add(ctx, album_id, ctx["body"].get("item_ids") or [])
+    return {"ok": True, "added": added}
+
+
+def album_remove_item(ctx, album_id, item_id):
+    a = _own_album(ctx, album_id)
+    try:
+        table().delete_item(Key={"pk": f"ALBUM#{album_id}", "sk": f"ITEM#{item_id}"}, ConditionExpression="attribute_exists(pk)")
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return {"ok": True}
+        raise
+    sets = "ADD #c :m SET updated = :t" + (" REMOVE cover_item" if a.get("cover_item") == item_id else "")
+    table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"}, UpdateExpression=sets,
+                        ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":m": -1, ":t": store.now()})
+    return {"ok": True}
+
+
+# ---------- map ----------
+def map_points(ctx):
+    rows = store.query_all(IndexName="gsi3", KeyConditionExpression=Key("gsi3pk").eq(f"GEO#{ctx['household']}"))
+    want = ctx["qs"].get("account")
+    pts = [[r["id"], round(float(r["lat"]), 5), round(float(r["lon"]), 5), r["taken_at"][:10]]
+           for r in rows if "lat" in r and (not want or want == "all" or r.get("member") == want)]
+    return {"points": pts}
+
+
+# ---------- on this day ----------
+def memories(ctx):
+    try:
+        offset = int(ctx["qs"].get("tz", "0"))
+    except ValueError:
+        offset = 0
+    offset = max(-14 * 60, min(14 * 60, offset))
+    tz = dt.timezone(dt.timedelta(minutes=offset))
+    today = dt.datetime.now(tz).date()
+    accounts = [a["id"] for a in store.list_accounts(ctx["household"])]
+    oldest = None
+    for aid in accounts:
+        r = table().query(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(_tl_key(ctx, aid)), Limit=1)["Items"]
+        if r:
+            y = int(r[0]["gsi1sk"][:4])
+            oldest = y if oldest is None else min(oldest, y)
+    groups = []
+    if oldest is not None:
+        people = _people_map(ctx["household"])
+        favs = _favs(ctx)
+        for year in range(today.year - 1, oldest - 1, -1):
+            try:
+                day = today.replace(year=year)
+            except ValueError:  # 29 February
+                continue
+            start = dt.datetime.combine(day, dt.time(), tz).astimezone(dt.timezone.utc)
+            end = start + dt.timedelta(days=1)
+            lo, hi = start.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%SZ")
+            found = []
+            for aid in accounts:
+                found += table().query(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(_tl_key(ctx, aid)) & Key("gsi1sk").between(lo, hi),
+                                       Limit=40)["Items"]
+            if found:
+                found = sorted((store.from_dynamo(i) for i in found), key=lambda i: i["taken_at"])
+                groups.append({"year": year, "years_ago": today.year - year, "count": len(found),
+                               "items": [_card(i, people, favs) for i in found[:24]]})
+    return {"date": today.isoformat(), "groups": groups}
+
+
+# ---------- background jobs ----------
+def run_job(event):
+    if event["job"] == "merge":
+        merge_people(event["from"], event["into"])
+    elif event["job"] == "dispatch":
+        return jobs.dispatch(event)
+    elif event["job"] == "backfill":
+        return backfill()
+    return {"ok": True}
+
+
+def backfill() -> dict:
+    """Bring items indexed by an older version up to date (map index fields)."""
+    from indexer import geo_fields
+
+    updated = 0
+    for acc in store.all_accounts():
+        rows = store.query_all(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(f"TL#{acc['household']}#{acc['id']}"))
+        for it in rows:
+            geo = geo_fields(it) if it.get("gps") and "gsi3pk" not in it else {}
+            if geo:
+                table().update_item(Key={"pk": it["pk"], "sk": "META"},
+                                    UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in geo),
+                                    ExpressionAttributeNames={f"#{k}": k for k in geo},
+                                    ExpressionAttributeValues=to_dynamo({f":{k}": v for k, v in geo.items()}))
+                updated += 1
+    print(json.dumps({"level": "info", "msg": "backfill done", "updated": updated}))
+    return {"updated": updated}
+
+
+def merge_people(src: str, dst: str) -> None:
+    t = table()
+    src_p, dst_p = store.get_person(src) or {}, store.get_person(dst) or {}
+    links = store.person_links(src, "")
+    with t.batch_writer() as bw:
+        for link in links:
+            if link["sk"] == "META":
+                continue
+            bw.put_item(Item=to_dynamo({**link, "pk": f"PERSON#{dst}"}))
+            bw.delete_item(Key={"pk": link["pk"], "sk": link["sk"]})
+    for link in links:
+        if link["sk"].startswith("FACE#"):
+            t.update_item(Key={"pk": link["sk"], "sk": "META"}, UpdateExpression="SET person_id = :d",
+                          ExpressionAttributeValues={":d": dst})
+        elif link["sk"].startswith("ITEM#"):
+            it = store.get_item(link["item_id"])
+            if it:
+                faces = [{**f, "person_id": dst if f["person_id"] == src else f["person_id"]} for f in it.get("faces", [])]
+                t.update_item(Key={"pk": f"ITEM#{it['id']}", "sk": "META"}, UpdateExpression="SET faces = :f, people = :p",
+                              ExpressionAttributeValues=to_dynamo({":f": faces, ":p": sorted({f["person_id"] for f in faces})}))
+    extra = [src_p["name"]] if src_p.get("name") and src_p.get("name") != dst_p.get("name") else []
+    aliases = sorted(set(dst_p.get("aliases", []) + src_p.get("aliases", []) + extra))
+    t.update_item(Key={"pk": f"PERSON#{dst}", "sk": "META"},
+                  UpdateExpression="SET aliases = :a, me_for = :m, #n = :n ADD face_count :c",
+                  ExpressionAttributeNames={"#n": "name"},
+                  ExpressionAttributeValues=to_dynamo({
+                      ":a": aliases, ":m": sorted(set(dst_p.get("me_for", []) + src_p.get("me_for", []))),
+                      ":n": dst_p.get("name") or src_p.get("name", ""), ":c": int(src_p.get("face_count", 0))}))
+    t.update_item(Key={"pk": f"PERSON#{src}", "sk": "META"}, UpdateExpression="SET face_count = :z, merged_at = :t",
+                  ExpressionAttributeValues={":z": 0, ":t": int(time.time())})
+
+
+ACCOUNT = r"([a-z0-9-]{1,24})"
+ROUTES = [  # method, path, handler, admin only
+    ("GET", r"/api/me", me, False),
+    ("PATCH", r"/api/household", household_update, True),
+    ("GET", r"/api/timeline", timeline, False),
+    ("GET", r"/api/search", search, False),
+    ("GET", r"/api/items", items_batch, False),
+    ("GET", r"/api/items/([0-9a-f]{20})", item_detail, False),
+    ("PUT", r"/api/items/([0-9a-f]{20})/favorite", favorite_set, False),
+    ("DELETE", r"/api/items/([0-9a-f]{20})/favorite", favorite_unset, False),
+    ("GET", r"/api/favorites", favorites, False),
+    ("GET", r"/api/albums", albums_list, False),
+    ("POST", r"/api/albums", album_create, False),
+    ("GET", r"/api/albums/([0-9a-f]{12})", album_get, False),
+    ("PATCH", r"/api/albums/([0-9a-f]{12})", album_update, False),
+    ("DELETE", r"/api/albums/([0-9a-f]{12})", album_delete, False),
+    ("POST", r"/api/albums/([0-9a-f]{12})/items", album_add_items, False),
+    ("DELETE", r"/api/albums/([0-9a-f]{12})/items/([0-9a-f]{20})", album_remove_item, False),
+    ("GET", r"/api/map", map_points, False),
+    ("GET", r"/api/memories", memories, False),
+    ("POST", r"/api/items/([0-9a-f]{20})/restore", item_restore, False),
+    ("GET", r"/api/people", people_list, False),
+    ("GET", r"/api/people/([0-9a-f]{12})/items", person_items, False),
+    ("PATCH", r"/api/people/([0-9a-f]{12})", person_update, False),
+    ("POST", r"/api/people/([0-9a-f]{12})/merge", person_merge, False),
+    ("GET", r"/api/accounts", accounts_list, True),
+    ("POST", r"/api/accounts", account_create, True),
+    ("GET", rf"/api/accounts/{ACCOUNT}", account_get, True),
+    ("PATCH", rf"/api/accounts/{ACCOUNT}", account_update, True),
+    ("DELETE", rf"/api/accounts/{ACCOUNT}", account_delete, True),
+    ("POST", rf"/api/accounts/{ACCOUNT}/link", account_link, True),
+    ("POST", rf"/api/accounts/{ACCOUNT}/code", account_code, True),
+    ("POST", rf"/api/accounts/{ACCOUNT}/run", account_run, True),
+    ("GET", rf"/api/accounts/{ACCOUNT}/runs", account_runs, True),
+    ("GET", r"/api/members", members_list, True),
+    ("POST", r"/api/members", member_invite, True),
+    ("PATCH", r"/api/members/([^/]+)", member_update, True),
+    ("DELETE", r"/api/members/([^/]+)", member_remove, True),
+]

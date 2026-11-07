@@ -1,0 +1,22 @@
+# Your settings and Terraform state: keep private, back up the state (see docs/operations.md)
+.env
+infra/terraform.tfvars
+infra/terraform.tfstate
+infra/terraform.tfstate.*
+infra/.terraform/
+infra/.terraform.lock.hcl.bak
+
+# Builds and dependencies
+web/node_modules/
+web/dist/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+.DS_Store
+infra/backend.hcl
+infra/terraform.tfstate.pre-s3-backup
+
+# Downloads from Claude
+Claude outputs/
+*.zip

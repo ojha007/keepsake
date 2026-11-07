@@ -1,0 +1,376 @@
+"""Offline tests for the Keepsake API, indexer and jobs.
+
+DynamoDB, S3 and SSM run in moto; S3 Vectors, ECS, Lambda, WorkOS and the text model are faked in memory.
+
+    pip install boto3 'moto[dynamodb,s3,ssm]' pytest && pytest api/tests
+"""
+import json
+import os
+import sys
+import urllib.parse
+
+import boto3
+import pytest
+from moto import mock_aws
+
+os.environ.update(AWS_DEFAULT_REGION="ap-southeast-2", AWS_REGION="ap-southeast-2", AWS_ACCESS_KEY_ID="x",
+                  AWS_SECRET_ACCESS_KEY="x", TABLE="photos", ARCHIVE_BUCKET="archive", VECTOR_BUCKET="vec",
+                  WORKOS_CLIENT_ID="client_123", WORKOS_API_KEY_PARAM="/keepsake/workos-api-key",
+                  PUBLIC_URL="https://keepsake.example", OWNER_EMAILS="owner@x.com", DEFAULT_HOUSEHOLD="home",
+                  CLUSTER="c", TASK_DEFINITION="keepsake-archiver", SUBNETS="s1,s2", SECURITY_GROUP="sg")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+
+import api  # noqa: E402
+import auth  # noqa: E402
+import indexer  # noqa: E402
+import jobs  # noqa: E402
+import query  # noqa: E402
+import store  # noqa: E402
+
+VOCAB = ["park", "beach", "snow", "birthday"]
+FACE = {name: [1.0 if j == i else 0.0 for j in range(8)] for i, name in enumerate(["amir", "son", "partner", "stranger"])}
+
+
+def vec_for(text):
+    return [1.0 if w in text else 0.0 for w in VOCAB] + [0.01]
+
+
+class FakeVectors:
+    def __init__(self):
+        self.idx = {}
+
+    def put_vectors(self, indexName, vectors, **_):
+        for x in vectors:
+            self.idx.setdefault(indexName, {})[x["key"]] = (x["data"]["float32"], x.get("metadata", {}))
+
+    def get_vectors(self, indexName, keys, **_):
+        v = self.idx.get(indexName, {})
+        return {"vectors": [{"key": k, "data": {"float32": v[k][0]}} for k in keys if k in v]}
+
+    def query_vectors(self, indexName, queryVector, topK, filter=None, **_):
+        def ok(meta, f):
+            if not f:
+                return True
+            if "$and" in f:
+                return all(ok(meta, c) for c in f["$and"])
+            (k, cond), = f.items()
+            return meta.get(k) == cond["$eq"]
+        res = [(k, 1 - store.cosine(queryVector["float32"], d)) for k, (d, m) in self.idx.get(indexName, {}).items() if ok(m, filter)]
+        res.sort(key=lambda x: x[1])
+        return {"vectors": [{"key": k, "distance": dist} for k, dist in res[:topK]]}
+
+
+class FakeEcs:
+    def __init__(self):
+        self.calls = []
+
+    def run_task(self, **kw):
+        self.calls.append({e["name"]: e["value"] for e in kw["overrides"]["containerOverrides"][0]["environment"]})
+        return {"tasks": [{"taskArn": f"arn:task/{len(self.calls)}"}], "failures": []}
+
+
+class FakeLambda:
+    def invoke(self, Payload, **_):
+        api.handler(json.loads(Payload), None)
+
+
+class FakeWorkOS:
+    def __init__(self):
+        self.next_user = None
+        self.invites = []
+
+    def __call__(self, method, path, body=None):
+        if path == "/user_management/authenticate":
+            assert body["client_secret"] == "sk_test" and body["code"] == "good-code"
+            return {"user": {"id": "user_" + self.next_user.split("@")[0], "email": self.next_user, "email_verified": True},
+                    "access_token": "x.eyJzaWQiOiJzZXNzaW9uXzEifQ.y"}
+        if path == "/user_management/invitations":
+            self.invites.append(body["email"])
+            return {"id": "inv_1"}
+        raise AssertionError(path)
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    with mock_aws():
+        boto3.client("dynamodb").create_table(
+            TableName="photos", BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("pk", "sk", "gsi1pk", "gsi1sk", "gsi2pk", "gsi2sk", "gsi3pk", "gsi3sk")],
+            KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            GlobalSecondaryIndexes=[
+                {"IndexName": g, "KeySchema": [{"AttributeName": f"{g}pk", "KeyType": "HASH"}, {"AttributeName": f"{g}sk", "KeyType": "RANGE"}],
+                 "Projection": {"ProjectionType": "ALL"}} for g in ("gsi1", "gsi2")] + [
+                {"IndexName": "gsi3", "KeySchema": [{"AttributeName": "gsi3pk", "KeyType": "HASH"}, {"AttributeName": "gsi3sk", "KeyType": "RANGE"}],
+                 "Projection": {"ProjectionType": "INCLUDE", "NonKeyAttributes": ["id", "lat", "lon", "taken_at", "member"]}}])
+        boto3.client("s3").create_bucket(Bucket="archive", CreateBucketConfiguration={"LocationConstraint": "ap-southeast-2"})
+        boto3.client("ssm").put_parameter(Name="/keepsake/workos-api-key", Value="sk_test", Type="SecureString")
+        store.client.cache_clear()
+        store.table.cache_clear()
+        auth._api_key = None
+        fakes = {"s3vectors": FakeVectors(), "lambda": FakeLambda(), "ecs": FakeEcs()}
+        real = store.client
+
+        def client(name):
+            return fakes[name] if name in fakes else real(name)
+        for mod in (store, indexer, api):
+            monkeypatch.setattr(mod, "client", client)
+        fakes["workos"] = FakeWorkOS()
+        monkeypatch.setattr(auth, "workos", fakes["workos"])
+        monkeypatch.setattr(store, "embed_text", vec_for)
+        yield fakes
+
+
+# ---------- helpers ----------
+def call(method, path, qs=None, body=None, sid=None, cookies=None, csrf=True):
+    headers = {"x-keepsake": "1"} if csrf else {}
+    ev = {"requestContext": {"http": {"method": method}}, "rawPath": path, "queryStringParameters": qs,
+          "headers": headers, "cookies": list(cookies or []) + ([f"__Host-keepsake={sid}"] if sid else []),
+          "body": json.dumps(body) if body is not None else None}
+    r = api.handler(ev, type("C", (), {"invoked_function_arn": "arn:fn"})())
+    data = json.loads(r["body"]) if r.get("body") else None
+    return r["statusCode"], data, r
+
+
+def sign_in(fakes, email):
+    fakes["workos"].next_user = email
+    st, _, r = call("GET", "/api/auth/login", {"next": "/people"})
+    assert st == 302 and "client_123" in r["headers"]["location"] and "provider=authkit" in r["headers"]["location"]
+    state = urllib.parse.parse_qs(urllib.parse.urlparse(r["headers"]["location"]).query)["state"][0]
+    st, _, r = call("GET", "/api/auth/callback", {"code": "good-code", "state": state}, cookies=[f"__Host-keepsake-state={state}"])
+    assert st == 302
+    sid = next((c.split(";")[0].split("=", 1)[1] for c in r["cookies"] if c.startswith("__Host-keepsake=")), None)
+    return r["headers"]["location"], sid
+
+
+def add_item(i, hid, account, taken, scene, faces="", gps=None, archived=True, video=False):
+    s3 = boto3.client("s3")
+    item_id = f"{i:020x}"
+    base = f"households/{hid}/{account}"
+    rel = f"{taken[:4]}/{taken[5:7]}/IMG_{i}.HEIC"
+    if archived:
+        s3.put_object(Bucket="archive", Key=f"{base}/photos/{rel}", Body=b"orig", StorageClass="DEEP_ARCHIVE")
+    for kind in ("previews", "thumbs"):
+        s3.put_object(Bucket="archive", Key=f"{base}/{kind}/{rel}.jpg", Body=b"p")
+    item = {"v": 1, "id": item_id, "household": hid, "member": account, "type": "photo", "taken_at": taken,
+            "width": 1600, "height": 1200, "duration": None, "gps": gps, "camera": None, "primary": f"{base}/photos/{rel}",
+            "archived": archived, "video": f"{base}/videos/{rel}.mp4" if video else None,
+            "files": [{"key": f"{base}/photos/{rel}", "size": 4}], "preview": f"{base}/previews/{rel}.jpg",
+            "thumb": f"{base}/thumbs/{rel}.jpg", "embedding": vec_for(scene),
+            "faces": [{"box": {"left": 0.1 * k, "top": 0.1, "width": 0.2, "height": 0.25}, "score": 0.9, "embedding": FACE[w]}
+                      for k, w in enumerate(x for x in faces.split(",") if x)]}
+    key = f"{base}/items/{item_id}.item.json"
+    s3.put_object(Bucket="archive", Key=key, Body=json.dumps(item).encode())
+    msg = {"messageId": str(i), "body": json.dumps({"Records": [{"s3": {"object": {"key": key}}}]})}
+    assert indexer.handler({"Records": [msg]}, None) == {"batchItemFailures": []}
+    return item_id
+
+
+# ---------- tests ----------
+def test_parse():
+    people = [{"id": "p1", "name": "Aarav", "aliases": ["son", "my son"], "me_for": []},
+              {"id": "p2", "name": "Amir", "aliases": [], "me_for": ["amir@x.com"]}]
+    p = query.parse("me and my son in the park 2019", people, "amir@x.com")
+    assert p.person_ids == ["p1", "p2"] and p.text == "in the park" and p.year == 2019
+    p = query.parse("Aarav's birthday videos", people, "other@x.com")
+    assert p.person_ids == ["p1"] and p.text == "birthday" and p.videos_only
+    p = query.parse("me at the beach", people, "nobody@x.com")
+    assert p.unknown_me and p.text == "at the beach" and p.person_ids == []
+
+
+def test_sign_in_and_access(env):
+    assert call("GET", "/api/me")[0] == 401
+    nxt, sid = sign_in(env, "owner@x.com")
+    assert nxt == "/people" and sid
+    st, me, _ = call("GET", "/api/me", sid=sid)
+    assert st == 200 and me["role"] == "owner" and me["setup_needed"] and me["household"]["id"] == "home"
+
+    # strangers are turned away; bad state is rejected
+    nxt, sid2 = sign_in(env, "stranger@y.com")
+    assert nxt.startswith("/signin?error=no_access") and sid2 is None
+    st, _, r = call("GET", "/api/auth/callback", {"code": "good-code", "state": "forged"}, cookies=["__Host-keepsake-state=forged"])
+    assert r["headers"]["location"] == "/signin?error=expired"
+
+    # CSRF header required for changes
+    assert call("PATCH", "/api/household", body={"name": "Ojhas"}, sid=sid, csrf=False)[0] == 403
+    assert call("PATCH", "/api/household", body={"name": "The Ojhas"}, sid=sid)[0] == 200
+    assert call("GET", "/api/me", sid=sid)[1]["household"]["name"] == "The Ojhas"
+
+    st, body, r = call("POST", "/api/auth/logout", sid=sid)
+    assert "session_id=session_1" in body["logout_url"]
+    assert call("GET", "/api/me", sid=sid)[0] == 401
+
+
+def test_family_members(env):
+    _, owner = sign_in(env, "owner@x.com")
+    assert call("POST", "/api/members", body={"email": "Gran@Example.org", "role": "member"}, sid=owner)[0] == 200
+    assert env["workos"].invites == ["gran@example.org"]
+    assert call("POST", "/api/members", body={"email": "gran@example.org"}, sid=owner)[0] == 409
+    assert call("POST", "/api/members", body={"email": "nope"}, sid=owner)[0] == 400
+
+    _, gran = sign_in(env, "gran@example.org")
+    st, me, _ = call("GET", "/api/me", sid=gran)
+    assert me["role"] == "member" and not me["admin"] and not me["setup_needed"]
+    assert call("GET", "/api/accounts", sid=gran)[0] == 403
+    assert call("GET", "/api/members", sid=gran)[0] == 403
+
+    st, r, _ = call("GET", "/api/members", sid=owner)
+    assert [(m["email"], m["role"], m["status"]) for m in r["members"]] == [("owner@x.com", "owner", "active"), ("gran@example.org", "member", "active")]
+    assert call("PATCH", "/api/members/owner%40x.com", body={"role": "member"}, sid=owner)[0] == 400
+    assert call("PATCH", "/api/members/gran%40example.org", body={"role": "admin"}, sid=owner)[0] == 200
+    assert call("GET", "/api/accounts", sid=gran)[0] == 200  # role checked on every request
+    assert call("DELETE", "/api/members/gran%40example.org", sid=owner)[0] == 200
+    assert call("GET", "/api/me", sid=gran)[0] == 401  # removed people are signed out
+
+
+def test_icloud_accounts_flow(env):
+    _, sid = sign_in(env, "owner@x.com")
+    st, acc, _ = call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "Amir@iCloud.com", "password": "pw1"}, sid=sid)
+    assert st == 200 and acc["id"] == "amir" and acc["status"] == "linking" and "password" not in acc
+    assert env["ecs"].calls[-1] == {"MODE": "link", "HOUSEHOLD_ID": "home", "ACCOUNT_ID": "amir", "ICLOUD_USERNAME": "amir@icloud.com",
+                                    "KEEP_DAYS": "365", "DELETE_FROM_ICLOUD": "false", "PREVIEW_RECENT": "true", "RECENT_SINCE": ""}
+    assert boto3.client("ssm").get_parameter(Name=store.password_param("home", "amir"), WithDecryption=True)["Parameter"]["Value"] == "pw1"
+    assert call("POST", "/api/accounts", body={"name": "Amir 2", "apple_id": "amir@icloud.com", "password": "x"}, sid=sid)[0] == 409
+
+    # code entry only when Apple is waiting for one
+    assert call("POST", "/api/accounts/amir/code", body={"code": "123456"}, sid=sid)[0] == 409
+    store.update_account("home", "amir", status="needs_code")  # what the archiver does when Apple asks
+    assert call("POST", "/api/accounts/amir/code", body={"code": "12 34"}, sid=sid)[0] == 400
+    st, acc, _ = call("POST", "/api/accounts/amir/code", body={"code": "123 456"}, sid=sid)
+    assert acc["status"] == "verifying" and store.get_account("home", "amir")["pending_code"] == "123456"
+
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 409  # not linked yet
+    store.update_account("home", "amir", status="linked", message="")
+    st, acc, _ = call("PATCH", "/api/accounts/amir", body={"keep_days": 730, "delete_from_icloud": True}, sid=sid)
+    assert acc["keep_days"] == 730 and acc["delete_from_icloud"]
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 200
+    assert env["ecs"].calls[-1]["MODE"] == "archive" and env["ecs"].calls[-1]["DELETE_FROM_ICLOUD"] == "true"
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 409  # already running
+
+    # monthly dispatch: only linked, unpaused accounts
+    call("POST", "/api/accounts", body={"name": "Partner", "apple_id": "p@icloud.com", "password": "pw2"}, sid=sid)
+    store.update_account("home", "amir", last_run={"state": "ok"})
+    n = len(env["ecs"].calls)
+    out = jobs.dispatch()
+    assert out["started"] == ["home/amir"] and len(env["ecs"].calls) == n + 1
+
+    st, me, _ = call("GET", "/api/me", sid=sid)
+    assert [a["id"] for a in me["accounts"]] == ["amir", "partner"] and "apple_id" not in me["accounts"][0]
+    assert call("DELETE", "/api/accounts/partner", sid=sid)[0] == 200
+    assert [a["id"] for a in call("GET", "/api/accounts", sid=sid)[1]["accounts"]] == ["amir"]
+
+
+def test_search_is_scoped_to_household(env):
+    _, sid = sign_in(env, "owner@x.com")
+    for name, apple in (("Amir", "a@icloud.com"), ("Partner", "p@icloud.com")):
+        call("POST", "/api/accounts", body={"name": name, "apple_id": apple, "password": "x"}, sid=sid)
+    a = add_item(1, "home", "amir", "2019-06-01T10:00:00Z", "park", "amir,son")
+    b = add_item(2, "home", "amir", "2019-07-01T10:00:00Z", "beach", "amir,son")
+    c = add_item(3, "home", "partner", "2020-01-01T10:00:00Z", "park", "son")
+    add_item(3, "home", "partner", "2020-01-01T10:00:00Z", "park", "son")  # re-index is a no-op
+    other = add_item(9, "otherfam", "x", "2019-06-02T10:00:00Z", "park", "son")  # another household entirely
+
+    st, tl, _ = call("GET", "/api/timeline", sid=sid)
+    assert [i["id"] for i in tl["items"]] == [c, b, a]
+    st, ppl, _ = call("GET", "/api/people", {"all": "1"}, sid=sid)
+    assert sorted(p["count"] for p in ppl["people"]) == [2, 3]  # the other family's "son" is not ours
+    son = next(p for p in ppl["people"] if p["count"] == 3)["id"]
+    me_ = next(p for p in ppl["people"] if p["count"] == 2)["id"]
+    call("PATCH", f"/api/people/{son}", body={"name": "Aarav", "aliases": ["son", "my son"]}, sid=sid)
+    call("PATCH", f"/api/people/{me_}", body={"me": True}, sid=sid)
+
+    st, r, _ = call("GET", "/api/search", {"q": "me and my son in the park"}, sid=sid)
+    assert [i["id"] for i in r["items"]][0] == a and r["parsed"]["text"] == "in the park"
+    st, r, _ = call("GET", "/api/search", {"q": "park"}, sid=sid)
+    assert other not in {i["id"] for i in r["items"]} and {a, c} <= {i["id"] for i in r["items"]}
+    st, r, _ = call("GET", "/api/search", {"q": "park", "account": "partner"}, sid=sid)
+    assert [i["id"] for i in r["items"]] == [c]
+    st, r, _ = call("GET", "/api/search", {"q": "2019"}, sid=sid)
+    assert {i["id"] for i in r["items"]} == {a, b}
+
+    assert call("GET", f"/api/items/{other}", sid=sid)[0] == 404
+    st, det, _ = call("GET", f"/api/items/{a}", sid=sid)
+    assert det["files"][0]["status"] == "archived" and det["account"] == "amir"
+    assert call("POST", f"/api/items/{a}/restore", sid=sid)[1]["started"] == 1
+
+    newp = indexer.match_person("home", FACE["stranger"])
+    assert call("POST", f"/api/people/{newp}/merge", body={"into": son}, sid=sid)[0] == 200
+    assert len(call("GET", f"/api/people/{son}/items", sid=sid)[1]["items"]) == 3
+
+
+def test_indexer_rejects_misplaced_items(env):
+    s3 = boto3.client("s3")
+    item = {"id": "f" * 20, "household": "victim", "member": "x", "taken_at": "2020-01-01T00:00:00Z", "type": "photo"}
+    key = "households/attacker/x/items/ffff.item.json"
+    s3.put_object(Bucket="archive", Key=key, Body=json.dumps(item).encode())
+    msg = {"messageId": "1", "body": json.dumps({"Records": [{"s3": {"object": {"key": key}}}]})}
+    assert indexer.handler({"Records": [msg]}, None) == {"batchItemFailures": [{"itemIdentifier": "1"}]}
+
+
+def test_library_features(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    import datetime as dt
+    today = dt.date.today()
+    two_years_ago = today.replace(year=today.year - 2, day=min(today.day, 28))
+    a = add_item(1, "home", "amir", f"{two_years_ago.isoformat()}T02:00:00Z", "park", gps={"lat": -37.81, "lon": 144.96})
+    b = add_item(2, "home", "amir", "2019-07-01T10:00:00Z", "beach", video=True)
+    # a recent photo: previewed only, originals still in iCloud
+    c = add_item(3, "home", "amir", "2026-10-01T10:00:00Z", "snow", archived=False)
+
+    # map: only photos with a location
+    st, m, _ = call("GET", "/api/map", sid=sid)
+    assert m["points"] == [[a, -37.81, 144.96, two_years_ago.isoformat()]]
+
+    # recent photo shows "still in iCloud"; once archived later, the same item is refreshed (no re-indexing)
+    st, det, _ = call("GET", f"/api/items/{c}", sid=sid)
+    assert det["archived"] is False and det["files"][0]["status"] == "in_icloud"
+    add_item(3, "home", "amir", "2026-10-01T10:00:00Z", "snow", archived=True)
+    st, det, _ = call("GET", f"/api/items/{c}", sid=sid)
+    assert det["archived"] is True and det["files"][0]["status"] == "archived"
+
+    # video preview link
+    assert call("GET", f"/api/items/{b}", sid=sid)[1]["video_url"].startswith("https://")
+
+    # favourites are per person
+    assert call("PUT", f"/api/items/{b}/favorite", sid=sid)[0] == 200
+    assert [i["id"] for i in call("GET", "/api/favorites", sid=sid)[1]["items"]] == [b]
+    assert next(i for i in call("GET", "/api/timeline", sid=sid)[1]["items"] if i["id"] == b)["fav"] is True
+    call("POST", "/api/members", body={"email": "gran@x.com"}, sid=sid)
+    _, gran = sign_in(env, "gran@x.com")
+    assert call("GET", "/api/favorites", sid=gran)[1]["items"] == []
+    assert call("DELETE", f"/api/items/{b}/favorite", sid=sid)[0] == 200
+    assert call("GET", "/api/favorites", sid=sid)[1]["items"] == []
+
+    # albums are shared by the family
+    st, alb, _ = call("POST", "/api/albums", body={"name": "Holidays", "item_ids": [a, b, "f" * 20]}, sid=sid)
+    st, lst, _ = call("GET", "/api/albums", sid=gran)
+    assert lst["albums"][0]["name"] == "Holidays" and lst["albums"][0]["count"] == 2 and lst["albums"][0]["cover_url"]
+    assert call("POST", f"/api/albums/{alb['id']}/items", body={"item_ids": [a, c]}, sid=gran)[1]["added"] == 1
+    st, got, _ = call("GET", f"/api/albums/{alb['id']}", sid=sid)
+    assert [i["id"] for i in got["items"]] == [c, a, b] and got["album"]["count"] == 3
+    assert call("DELETE", f"/api/albums/{alb['id']}/items/{a}", sid=sid)[0] == 200
+    assert call("GET", f"/api/albums/{alb['id']}", sid=sid)[1]["album"]["count"] == 2
+    assert call("PATCH", f"/api/albums/{alb['id']}", body={"name": "Trips"}, sid=sid)[0] == 200
+    assert call("DELETE", f"/api/albums/{alb['id']}", sid=gran)[0] == 200
+    assert call("GET", "/api/albums", sid=sid)[1]["albums"] == []
+
+    # on this day
+    st, mem, _ = call("GET", "/api/memories", {"tz": "0"}, sid=sid)
+    if two_years_ago.day == today.day:
+        assert mem["groups"][0]["years_ago"] == 2 and mem["groups"][0]["items"][0]["id"] == a
+
+    # batch cards for map popups, own household only
+    other = add_item(9, "otherfam", "x", "2019-06-02T10:00:00Z", "park")
+    st, bat, _ = call("GET", "/api/items", {"ids": f"{a},{other}"}, sid=sid)
+    assert [i["id"] for i in bat["items"]] == [a]
+
+    # run history
+    store.table().put_item(Item={"pk": "HH#home", "sk": "RUN#amir#000001700000000", "state": "ok", "started": 1700000000, "files": 12})
+    st, runs, _ = call("GET", "/api/accounts/amir/runs", sid=sid)
+    assert runs["runs"] == [{"state": "ok", "started": 1700000000, "files": 12}]
+
+    # backfill adds older items to the map index
+    store.table().update_item(Key={"pk": f"ITEM#{b}", "sk": "META"}, UpdateExpression="SET gps = :g",
+                              ExpressionAttributeValues=store.to_dynamo({":g": {"lat": 1.5, "lon": 2.5}}))
+    assert api.backfill()["updated"] == 1
+    assert len(call("GET", "/api/map", sid=sid)[1]["points"]) == 2

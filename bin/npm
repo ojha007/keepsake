@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# npm via Docker, for building the web app in web/. Nothing is installed on your computer.
+# shellcheck source=bin/_docker_tool.sh
+source "$(dirname "$0")/_docker_tool.sh"
+docker run --rm "${tty_flags[@]}" -v "$ROOT/web:/app" -w /app "$NODE_IMAGE" npm "$@"

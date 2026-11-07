@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# keepsake: one command to set up and run Keepsake. Only Docker Desktop is needed on your computer;
+# the AWS CLI, Terraform and Node run in containers (see bin/).
+#
+#   ./keepsake help
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PATH="$ROOT/bin:$PATH"
+TFVARS="$ROOT/infra/terraform.tfvars"
+ENV_FILE="${KEEPSAKE_ENV_FILE:-$ROOT/.env}"
+
+# ---------- output helpers ----------
+if [[ -t 1 ]]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B="" G="" Y="" R="" N=""; fi
+say()  { printf '%s==>%s %s\n' "$B" "$N" "$*"; }
+ok()   { printf '%s✓%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s!%s %s\n' "$Y" "$N" "$*" >&2; }
+die()  { printf '%sError:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+
+# ---------- helpers ----------
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "Docker isn't installed. Install Docker Desktop: https://www.docker.com/products/docker-desktop/"
+  docker info >/dev/null 2>&1 || die "Docker isn't running. Start Docker Desktop and try again."
+}
+# ---------- personal details and WorkOS keys from the environment or .env ----------
+# They're turned into Terraform variables (TF_VAR_*), so they never need to be written in the code
+# or in terraform.tfvars. Values already set in your shell win over .env.
+load_env() {
+  local line key val
+  if [[ -f "$ENV_FILE" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+      [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?(KEEPSAKE_[A-Z_]+)=(.*)$ ]] || { warn "Ignoring line in .env: $line"; continue; }
+      key="${BASH_REMATCH[2]}"; val="${BASH_REMATCH[3]}"
+      val="${val#\"}"; val="${val%\"}"; val="${val#\'}"; val="${val%\'}"
+      [[ -n "${!key:-}" ]] || export "$key=$val"
+    done < "$ENV_FILE"
+  fi
+  local v
+  if [[ -n "${KEEPSAKE_ALERT_EMAIL:-}" ]]; then v="$(json_list "$KEEPSAKE_ALERT_EMAIL")" || exit 1; export TF_VAR_alert_email="$KEEPSAKE_ALERT_EMAIL"; fi
+  if [[ -n "${KEEPSAKE_ADMINS:-}" ]];  then v="$(json_list "$KEEPSAKE_ADMINS")" || exit 1;     export TF_VAR_admin_users="$v"; fi
+  if [[ -n "${KEEPSAKE_WORKOS_CLIENT_ID:-}" ]]; then export TF_VAR_workos_client_id="$KEEPSAKE_WORKOS_CLIENT_ID"; fi
+  return 0
+}
+
+# "a@x.com, b@y.com" -> ["a@x.com","b@y.com"]
+json_list() {
+  local out="" item
+  local IFS=,
+  for item in $1; do
+    item="$(echo "$item" | xargs)"
+    [[ -z "$item" ]] && continue
+    [[ "$item" =~ ^[^@\"[:space:]]+@[^@\"[:space:]]+\.[^@\"[:space:]]+$ ]] || die "Not an email address: $item"
+    out+="${out:+,}\"$item\""
+  done
+  echo "[$out]"
+}
+
+need_tfvars() {
+  [[ -f "$TFVARS" || -f "$ENV_FILE" || -n "${KEEPSAKE_ADMINS:-}" ]] || die "No settings yet. Run: ./keepsake init"
+  local var
+  for var in alert_email admin_users workos_client_id; do
+    local env="TF_VAR_$var"
+    if [[ -z "${!env:-}" ]] && ! grep -Eq "^[[:space:]]*${var}[[:space:]]*=" "$TFVARS" 2>/dev/null; then
+      die "Missing $var. Set it in .env (see .env.example) or infra/terraform.tfvars."
+    fi
+    if [[ -n "${!env:-}" ]] && grep -Eq "^[[:space:]]*${var}[[:space:]]*=" "$TFVARS" 2>/dev/null; then
+      warn "$var is set in both .env and infra/terraform.tfvars; Terraform uses terraform.tfvars. Remove it there."
+    fi
+  done
+}
+tf_out() { terraform output -raw "$1" 2>/dev/null; }
+deployed() { [[ -n "$(tf_out web_url || true)" ]] || die "Keepsake isn't deployed yet. Run: ./keepsake deploy"; }
+# A setting from infra/terraform.tfvars, or its default. Works before the first full deploy, when
+# Terraform outputs like "region" don't exist yet.
+setting() {
+  local v
+  v="$(sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$TFVARS" 2>/dev/null | tail -1)"
+  echo "${v:-$2}"
+}
+aws_env() {
+  export AWS_REGION AWS_DEFAULT_REGION
+  AWS_REGION="$(setting region ap-southeast-2)"; AWS_DEFAULT_REGION="$AWS_REGION"
+}
+# Run a command quietly, but show everything it printed if it fails.
+quiet() {
+  local msg=$1 out; shift
+  if ! out="$("$@" 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    die "$msg (details above)"
+  fi
+}
+# Terraform state goes in a private, versioned S3 bucket in your account, so it survives a lost laptop.
+ensure_state_bucket() {
+  local project acct bucket
+  project="$(setting project keepsake)"
+  acct="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || die "AWS sign-in isn't working. Run: ./keepsake aws configure"
+  bucket="${project}-tfstate-${acct}"
+  if ! aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+    say "Creating a private bucket for Terraform state: $bucket"
+    if [[ "$AWS_REGION" == us-east-1 ]]; then
+      quiet "Couldn't create $bucket" aws s3api create-bucket --bucket "$bucket"
+    else
+      quiet "Couldn't create $bucket" aws s3api create-bucket --bucket "$bucket" --create-bucket-configuration "LocationConstraint=$AWS_REGION"
+    fi
+    quiet "Couldn't lock down $bucket" aws s3api put-public-access-block --bucket "$bucket" \
+      --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+    quiet "Couldn't turn on versioning" aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+    quiet "Couldn't turn on encryption" aws s3api put-bucket-encryption --bucket "$bucket" \
+      --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+  fi
+  cat > "$ROOT/infra/backend.hcl" <<EOF
+bucket       = "$bucket"
+key          = "keepsake/terraform.tfstate"
+region       = "$AWS_REGION"
+encrypt      = true
+use_lockfile = true
+EOF
+}
+
+tf_init() {
+  local local_state="$ROOT/infra/terraform.tfstate"
+  if [[ -s "$local_state" ]]; then
+    # One-time move from the old local state file to S3. Keep a copy, then remove the local file so it
+    # can never be migrated over the newer S3 copy later.
+    cp "$local_state" "$local_state.pre-s3-backup"
+    say "Moving Terraform state to S3 (a copy is kept in infra/terraform.tfstate.pre-s3-backup)"
+    quiet "Moving Terraform state to S3 failed" terraform init -input=false -backend-config=backend.hcl -migrate-state -force-copy
+    rm -f "$local_state"
+    ok "Terraform state is now stored in S3"
+  else
+    quiet "Terraform init failed" terraform init -input=false -backend-config=backend.hcl -reconfigure
+  fi
+}
+
+ecr_login() { aws ecr get-login-password | docker login --username AWS --password-stdin "${1%%/*}" >/dev/null; }
+
+# ---------- commands ----------
+cmd_help() {
+  cat <<EOF
+${B}Keepsake${N}: the family photo archive.
+
+${B}Setup${N}
+  ./keepsake init                      create .env + infra/terraform.tfvars and check your computer
+  ./keepsake aws configure             sign in to your AWS account (once)
+  ./keepsake deploy                    build everything and create/update it in AWS
+  ./keepsake workos                    the URLs to paste into the WorkOS dashboard
+
+${B}Everyday${N} (iCloud accounts, family and runs are managed in the web app)
+  ./keepsake open                      print the web app address
+  ./keepsake status                    web address and indexing health
+  ./keepsake logs <archiver|indexer|api> [account]   follow logs
+
+${B}Advanced${N}
+  ./keepsake push [archiver|api]       rebuild and push container images only
+  ./keepsake web                       rebuild the web app and upload it
+  ./keepsake retry-indexing            retry photos that failed to index
+  ./keepsake backfill                  update photos indexed by an older version (e.g. for the map)
+  ./keepsake tf <args>                 run Terraform in infra/
+  ./keepsake aws <args>                run the AWS CLI
+EOF
+}
+
+cmd_init() {
+  need_docker
+  if [[ -f "$ENV_FILE" ]]; then
+    ok "Personal details file exists: .env"
+  else
+    cp "$ROOT/.env.example" "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    ok "Created .env (private, git-ignored). Put your email and WorkOS keys there."
+  fi
+  if [[ -f "$TFVARS" ]]; then
+    ok "Settings already exist: infra/terraform.tfvars"
+  else
+    cp "$ROOT/infra/terraform.tfvars.example" "$TFVARS"
+    ok "Created infra/terraform.tfvars (non-personal settings: schedule, storage, defaults)."
+  fi
+  if aws sts get-caller-identity >/dev/null 2>&1; then
+    ok "AWS sign-in works"
+  else
+    warn "Not signed in to AWS yet. Run: ./keepsake aws configure   (region: ap-southeast-2)"
+  fi
+  say "Next: create a WorkOS account (see README), fill in .env, then run ./keepsake deploy"
+}
+
+build_web() {
+  say "Building the web app"
+  npm ci --no-audit --no-fund --loglevel=error
+  npm run build
+  ok "Web app built (web/dist)"
+}
+
+push_archiver() {
+  local repo; repo="$(tf_out archiver_repository_url)"
+  say "Building and pushing the archiver image (first build downloads ~1 GB of models)"
+  ecr_login "$repo"
+  docker buildx build --platform linux/arm64 -t "$repo:latest" --push "$ROOT/archiver"
+  ok "Pushed $repo:latest"
+}
+
+push_api() {
+  local repo fn project; repo="$(tf_out api_repository_url)"; project="$(setting project keepsake)"
+  say "Building and pushing the API image"
+  ecr_login "$repo"
+  # Lambda needs a single-arch image manifest (no provenance/SBOM attestations)
+  docker buildx build --platform linux/arm64 --provenance=false --sbom=false -t "$repo:latest" --push "$ROOT/api"
+  for fn in indexer api; do
+    if aws lambda get-function --function-name "$project-$fn" >/dev/null 2>&1; then
+      aws lambda update-function-code --function-name "$project-$fn" --image-uri "$repo:latest" --publish >/dev/null
+      ok "Updated Lambda $project-$fn"
+    fi
+  done
+}
+
+cmd_push() {
+  need_docker; need_tfvars; aws_env
+  case "${1:-all}" in
+    archiver) push_archiver ;;
+    api) push_api ;;
+    all) push_archiver; push_api ;;
+    *) die "usage: ./keepsake push [archiver|api]" ;;
+  esac
+}
+
+cmd_deploy() {
+  need_docker; need_tfvars
+  build_web
+  say "Preparing Terraform"
+  aws_env
+  ensure_state_bucket
+  tf_init
+  say "Creating container registries"
+  quiet "Creating the container registries failed" \
+    terraform apply -input=false -auto-approve -target=aws_ecr_repository.archiver -target=aws_ecr_repository.api
+  aws_env
+  push_archiver
+  push_api
+  say "Creating or updating everything else (review the plan, then type yes)"
+  terraform apply
+  push_api  # point the Lambdas at the image now that they exist
+  store_workos_key
+  echo
+  ok "Keepsake is deployed: $(tf_out web_url)"
+  cmd_workos
+  echo "   Then open the web address and sign in with ${KEEPSAKE_ADMINS%%,*}. Setup continues in the app."
+}
+
+cmd_web() {
+  need_docker; need_tfvars
+  build_web
+  terraform apply -target=aws_s3_object.web -target=aws_s3_object.web_config
+}
+
+# The WorkOS secret key goes straight from .env into SSM (encrypted), never into Terraform state.
+store_workos_key() {
+  local param; param="$(tf_out workos_api_key_parameter)"
+  if [[ -z "${KEEPSAKE_WORKOS_API_KEY:-}" ]]; then
+    warn "KEEPSAKE_WORKOS_API_KEY isn't set in .env, so sign-in won't work until you add it and deploy again."
+    return 0
+  fi
+  [[ "$KEEPSAKE_WORKOS_API_KEY" == sk_* ]] || die "KEEPSAKE_WORKOS_API_KEY should start with sk_ (WorkOS dashboard > API keys)"
+  aws ssm put-parameter --name "$param" --type SecureString --overwrite --value "$KEEPSAKE_WORKOS_API_KEY" >/dev/null
+  ok "WorkOS key stored (encrypted) in AWS"
+}
+
+cmd_workos() {
+  need_tfvars; deployed
+  cat <<EOF
+
+${B}WorkOS dashboard settings${N} (https://dashboard.workos.com, your production environment):
+  Redirects > Redirect URIs           $(tf_out workos_redirect_uri)   (set as default)
+  Redirects > Sign-out redirect       $(tf_out workos_sign_out_redirect)
+  Redirects > App homepage URL        $(tf_out web_url)
+  Authentication                      turn on Email + Password, and optionally Google / Apple / Passkeys
+EOF
+}
+
+cmd_logs() {
+  need_tfvars; deployed; aws_env
+  local what="${1:-archiver}" project; project="$(setting project keepsake)"
+  case "$what" in
+    archiver) aws logs tail "$(tf_out log_group)" --follow --since 6h ${2:+--filter-pattern "\"[$2]\""} ;;
+    indexer|api) aws logs tail "/aws/lambda/$project-$what" --follow --since 1h ;;
+    *) die "usage: ./keepsake logs <archiver [account]|indexer|api>" ;;
+  esac
+}
+
+cmd_status() {
+  need_tfvars; deployed; aws_env
+  local dlq waiting
+  echo "${B}Web app${N}        $(tf_out web_url)"
+  waiting="$(aws sqs get-queue-attributes --queue-url "$(tf_out index_queue_url)" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text 2>/dev/null || echo "?")"
+  dlq="$(aws sqs get-queue-attributes --queue-url "$(tf_out index_dlq_url)" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text 2>/dev/null || echo "?")"
+  echo "${B}Indexing${N}       $waiting waiting, $dlq failed$( [[ "$dlq" != 0 && "$dlq" != "?" ]] && echo "  (fix the cause, then ./keepsake retry-indexing)")"
+}
+
+cmd_backfill() {
+  need_tfvars; deployed; aws_env
+  say "Updating existing photos for the map (runs in the background)"
+  aws lambda invoke --function-name "$(setting project keepsake)-api" --invocation-type Event \
+    --cli-binary-format raw-in-base64-out --payload '{"job":"backfill"}' /dev/null >/dev/null
+  ok "Started. Photos indexed earlier appear on the map within a few minutes."
+}
+
+cmd_retry_indexing() {
+  need_tfvars; deployed; aws_env
+  local arn
+  arn="$(aws sqs get-queue-attributes --queue-url "$(tf_out index_dlq_url)" --attribute-names QueueArn --query Attributes.QueueArn --output text)"
+  aws sqs start-message-move-task --source-arn "$arn" >/dev/null
+  ok "Failed photos moved back to the indexing queue"
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  load_env
+  case "$cmd" in
+    help|-h|--help) cmd_help ;;
+    init) cmd_init ;;
+    deploy) cmd_deploy ;;
+    push) cmd_push "$@" ;;
+    web) cmd_web ;;
+    workos) cmd_workos ;;
+    logs) cmd_logs "$@" ;;
+    status) cmd_status ;;
+    open) need_tfvars; deployed; tf_out web_url; echo ;;
+    retry-indexing) cmd_retry_indexing ;;
+    backfill) cmd_backfill ;;
+    tf|terraform) terraform "$@" ;;
+    aws) aws "$@" ;;
+    *) cmd_help; die "Unknown command: $cmd" ;;
+  esac
+}
+main "$@"

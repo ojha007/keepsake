@@ -1,0 +1,17 @@
+# Non-personal settings. Copy to terraform.tfvars (./keepsake init does this) and edit.
+# Personal details (owner emails, alert email) and WorkOS keys go in ../.env (see .env.example).
+# iCloud accounts and family members are added in the web app, not here.
+
+# Defaults for newly linked iCloud accounts (each account can be changed in the app)
+keep_days     = 365            # photos newer than this stay in iCloud
+storage_class = "DEEP_ARCHIVE" # ~US$1/TB/month; restores take up to 12 h
+
+# Search
+faces_enabled = true # group photos by face (runs on your own compute, no paid AI)
+
+# Hosted mode (future): let anyone sign up and get their own private household. Keep false for a family.
+open_signup = false
+
+# region              = "ap-southeast-2"
+# schedule_expression = "cron(17 3 2 * ? *)"  # 3:17am on the 2nd of each month
+# schedule_timezone   = "Australia/Melbourne"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# AWS CLI via Docker. Relative paths work from the current folder.
+# shellcheck source=bin/_docker_tool.sh
+source "$(dirname "$0")/_docker_tool.sh"
+run_tool "$AWS_CLI_IMAGE" "$PWD" "$@"

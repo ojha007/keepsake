@@ -1,0 +1,42 @@
+# Keepsake archiver: iCloud Photos -> S3, previews, and on-device photo analysis (scenes + faces)
+# Built for linux/arm64 (Fargate Graviton, cheaper) by default; also builds on amd64.
+FROM python:3.12-slim
+
+ARG TARGETARCH
+ARG ICLOUDPD_VERSION=1.32.3
+ARG RC_RELEASE=v1.75.2
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip tini ffmpeg libgl1 libglib2.0-0 \
+ && rm -rf /var/lib/apt/lists/*
+
+# rclone (pinned). The build arg must NOT start with RCLONE_: rclone treats RCLONE_* env vars as its own flags.
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    curl -fsSL -o /tmp/rclone.zip \
+      "https://github.com/rclone/rclone/releases/download/${RC_RELEASE}/rclone-${RC_RELEASE}-linux-${arch}.zip"; \
+    unzip -q /tmp/rclone.zip -d /tmp; \
+    install -m 0755 /tmp/rclone-*/rclone /usr/local/bin/rclone; \
+    rm -rf /tmp/rclone*; \
+    rclone version
+
+# icloudpd (pinned)
+RUN pip install --no-cache-dir "icloudpd==${ICLOUDPD_VERSION}" && icloudpd --version
+
+# preview generation (HEIC support via pillow-heif wheels) + open-source models (ONNX, CPU)
+RUN pip install --no-cache-dir "boto3==1.43.114" "pillow==12.3.0" "pillow-heif==1.8.1" \
+      "onnxruntime==1.31.1" "fastembed==0.9.1" "insightface==2.1"
+
+# Bake model weights into the image (scene: jina-clip-v1, faces: InsightFace buffalo_l)
+ENV MODELS_DIR=/opt/models EMBED_MODEL=jinaai/jina-clip-v1
+COPY fetch_models.py /tmp/fetch_models.py
+RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py
+ENV HF_HUB_OFFLINE=1
+
+RUN useradd --create-home --uid 1000 archiver
+COPY --chmod=0755 archive.sh make_previews.py analyze.py state.py /usr/local/bin/
+
+USER archiver
+WORKDIR /home/archiver
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/archive.sh"]

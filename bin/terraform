@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Terraform via Docker. Always works on this project's infra/ folder, wherever you run it from.
+# shellcheck source=bin/_docker_tool.sh
+source "$(dirname "$0")/_docker_tool.sh"
+# Mount the whole project (infra/ reads the built web app from web/dist) and run inside infra/
+run_tool "$TERRAFORM_IMAGE" "$ROOT" -chdir=infra "$@"

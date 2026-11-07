@@ -1,0 +1,80 @@
+/* Keepsake design tokens + base styles. Components add their own scoped styles. */
+:root {
+  --bg: #faf7f2;
+  --surface: #ffffff;
+  --surface-2: #f1ece4;
+  --text: #1f1a16;
+  --muted: #74685d;
+  --line: #e6ddd2;
+  --accent: #b4532a;
+  --accent-strong: #973f1c;
+  --accent-text: #ffffff;
+  --danger: #b42318;
+  --focus: color-mix(in srgb, var(--accent) 35%, transparent);
+  --shadow: 0 10px 30px rgba(31, 26, 22, 0.14);
+  --radius: 14px;
+  --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14110f; --surface: #1d1916; --surface-2: #28221e; --text: #f2ebe3; --muted: #a89a8c;
+    --line: #342c26; --accent: #e07a4f; --accent-strong: #f0956e; --accent-text: #1a0d06; --danger: #ff7a6e;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14110f; --surface: #1d1916; --surface-2: #28221e; --text: #f2ebe3; --muted: #a89a8c;
+  --line: #342c26; --accent: #e07a4f; --accent-strong: #f0956e; --accent-text: #1a0d06; --danger: #ff7a6e;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+img { display: block; max-width: 100%; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.page { max-width: 1400px; margin: 0 auto; padding: 0 16px 48px; }
+.muted { color: var(--muted); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--surface); padding: 9px 16px; border-radius: 999px;
+  font-weight: 600; text-decoration: none; color: var(--text); line-height: 1.2;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn.primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+.btn.ghost { background: transparent; }
+.btn.danger { color: var(--danger); }
+.btn.small { padding: 6px 12px; font-size: 13px; }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.icon-btn {
+  border: 0; background: transparent; width: 44px; height: 44px; border-radius: 50%;
+  display: inline-grid; place-items: center; font-size: 26px; line-height: 1;
+}
+
+/* forms */
+.field { display: grid; gap: 4px; margin-bottom: 14px; }
+.field > span { font-size: 12px; font-weight: 600; color: var(--muted); }
+.input {
+  width: 100%; font-size: 16px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+}
+.input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
+.check { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; }
+
+/* cards */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+.section-title { font-family: var(--font-display); font-size: 22px; font-weight: 600; margin: 24px 0 6px; }
