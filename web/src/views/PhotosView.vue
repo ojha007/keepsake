@@ -26,6 +26,10 @@ let requestId = 0;
 const query = computed(() => (route.query.q || "").toString());
 const account = computed({ get: () => session.account, set: (id) => { setAccountFilter(id); } });
 const attention = computed(() => session.accounts.filter((a) => ["needs_reconnect", "failed"].includes(a.status)));
+const WEEK = 7 * 86400;
+const expiring = computed(() => session.accounts.filter((a) => a.status === "linked" && a.session_expires
+  && a.session_expires - Date.now() / 1000 < WEEK));
+const daysLeft = (a) => Math.max(0, Math.round((a.session_expires - Date.now() / 1000) / 86400));
 const viewer = useViewer(items);
 
 async function load(reset) {
@@ -77,6 +81,12 @@ const summary = computed(() => {
       <RouterLink v-if="session.admin" to="/settings" class="btn small">Fix it</RouterLink>
       <span v-else class="muted">Ask a family admin to reconnect it.</span>
     </div>
+    <div v-for="a in expiring" :key="'x' + a.id" class="banner soon" role="status">
+      <span v-if="daysLeft(a) > 0"><b>{{ a.name }}'s iCloud</b> sign-in runs out in {{ daysLeft(a) }} day{{ daysLeft(a) === 1 ? "" : "s" }}. Reconnect to keep archiving.</span>
+      <span v-else><b>{{ a.name }}'s iCloud</b> sign-in has run out. Reconnect to keep archiving.</span>
+      <RouterLink v-if="session.admin" to="/settings" class="btn small">Reconnect</RouterLink>
+      <span v-else class="muted">Ask a family admin to reconnect it.</span>
+    </div>
     <SearchBar :model-value="query" @search="search" />
     <div class="filters">
       <MemberFilter v-model="account" :accounts="session.accounts" />
@@ -107,6 +117,7 @@ const summary = computed(() => {
 .summary { color: var(--muted); font-size: 13px; margin: 0; }
 .banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px;
   padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--danger) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); font-size: 14px; }
+.banner.soon { background: color-mix(in srgb, #c98a1b 12%, var(--surface)); border-color: color-mix(in srgb, #c98a1b 35%, transparent); }
 .empty { text-align: center; color: var(--muted); padding: 56px 16px; max-width: 460px; margin: 0 auto; }
 .empty h2 { font-family: var(--font-display); color: var(--text); margin: 0 0 6px; }
 </style>

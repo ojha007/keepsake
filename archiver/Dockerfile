@@ -34,7 +34,7 @@ RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --create-home --uid 1000 archiver
-COPY --chmod=0755 archive.sh make_previews.py analyze.py state.py /usr/local/bin/
+COPY --chmod=0755 archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
 
 USER archiver
 WORKDIR /home/archiver

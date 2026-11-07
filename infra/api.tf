@@ -70,6 +70,13 @@ resource "aws_iam_role_policy" "api" {
         Condition = { ArnLike = { "ecs:cluster" = aws_ecs_cluster.this.arn } }
       },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn] },
+      # "reconnect soon" emails
+      { Effect = "Allow", Action = ["sns:Publish"], Resource = aws_sns_topic.alerts.arn },
+      { # the Activity panel: read an archiver run's log
+        Effect   = "Allow"
+        Action   = ["logs:GetLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.this.arn}:log-stream:run/archiver/*"
+      },
     ])
   })
 }
@@ -97,6 +104,8 @@ locals {
     SUBNETS              = join(",", data.aws_subnets.default.ids)
     SECURITY_GROUP       = aws_security_group.task.id
     DEFAULT_KEEP_DAYS    = tostring(var.keep_days)
+    ALERTS_TOPIC         = aws_sns_topic.alerts.arn
+    ARCHIVER_LOG_GROUP   = aws_cloudwatch_log_group.this.name
   })
 }
 

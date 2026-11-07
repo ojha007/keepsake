@@ -4,7 +4,8 @@
   archive  the normal monthly run: download, verify, previews, (optionally) delete from iCloud
 
 `dispatch` is invoked by the monthly EventBridge schedule and starts an archive run for every linked
-account in every household.
+account in every household. `check_sessions` runs daily and emails a warning before Apple's sign-in for an
+account runs out (Apple asks for a new 2FA code about every 2 months).
 """
 from __future__ import annotations
 
@@ -18,6 +19,9 @@ TASK_DEFINITION = os.environ.get("TASK_DEFINITION", "")
 SUBNETS = [s for s in os.environ.get("SUBNETS", "").split(",") if s]
 SECURITY_GROUP = os.environ.get("SECURITY_GROUP", "")
 DEFAULT_KEEP_DAYS = int(os.environ.get("DEFAULT_KEEP_DAYS", "365"))
+ALERTS_TOPIC = os.environ.get("ALERTS_TOPIC", "")
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
+WARN_DAYS = int(os.environ.get("SESSION_WARN_DAYS", "7"))
 
 
 def start(account: dict, mode: str) -> str:
@@ -31,6 +35,8 @@ def start(account: dict, mode: str) -> str:
         "DELETE_FROM_ICLOUD": "true" if account.get("delete_from_icloud") else "false",
         "PREVIEW_RECENT": "false" if account.get("show_recent") is False else "true",
         "RECENT_SINCE": account.get("recent_synced", ""),
+        "PREVIEWS_DONE": str(account.get("previews_version") or 0),
+        "UPGRADE_THROUGH": account.get("upgrade_through", ""),
     }
     r = store.client("ecs").run_task(
         cluster=CLUSTER, taskDefinition=TASK_DEFINITION, launchType="FARGATE", count=1,
@@ -60,3 +66,30 @@ def dispatch(_event=None, _context=None) -> dict:
             skipped.append(f"{acc['household']}/{acc['id']}:error")
     print(json.dumps({"level": "info", "msg": "monthly dispatch", "started": started, "skipped": skipped}))
     return {"started": started, "skipped": skipped}
+
+
+def check_sessions(_event=None, _context=None) -> dict:
+    """Email once per sign-in when an account's Apple session will run out within WARN_DAYS."""
+    now, warned = store.now(), []
+    for acc in store.all_accounts():
+        expires = int(acc.get("session_expires") or 0)
+        if acc.get("status") != "linked" or not expires or int(acc.get("expiry_warned") or 0) == expires:
+            continue
+        days = (expires - now) / 86400
+        if days > WARN_DAYS:
+            continue
+        when = "has run out" if days <= 0 else f"runs out in about {max(1, round(days))} day{'s' if round(days) > 1 else ''}"
+        text = (f"Apple's sign-in for {acc['name']}'s iCloud ({acc.get('apple_id', '')}) {when}.\n\n"
+                f"To keep archiving without a gap, open {PUBLIC_URL or 'Keepsake'}/settings, tap Reconnect next to "
+                f"{acc['name']}, and type in the code that appears on their iPhone. It takes a minute.\n\n"
+                "Nothing is lost if you miss it: archiving just pauses until you reconnect.")
+        try:
+            if ALERTS_TOPIC:
+                store.client("sns").publish(TopicArn=ALERTS_TOPIC, Subject=f"Keepsake: reconnect {acc['name']}'s iCloud soon"[:99],
+                                            Message=text)
+            store.update_account(acc["household"], acc["id"], expiry_warned=expires)
+            warned.append(f"{acc['household']}/{acc['id']}")
+        except Exception as e:  # noqa: BLE001 - one bad account must not stop the others
+            print(json.dumps({"level": "error", "msg": "expiry warning failed", "account": acc["id"], "error": str(e)}))
+    print(json.dumps({"level": "info", "msg": "session check", "warned": warned}))
+    return {"warned": warned}

@@ -49,13 +49,12 @@ Archive runs update `last_run` (state, message, files, exit code) on the account
 
 `archiver/archive.sh` with `MODE=archive`:
 
-0. **Session.** Restore the iCloud session and check it works without 2FA. Otherwise exit with code **2**.
-1. **Download.** `icloudpd` downloads photos and videos created more than `KEEP_DAYS` ago, including originals, edits and Live Photo videos.
-2. **Upload and verify.** `rclone` uploads to S3 with the configured storage class, then verifies every file by size and MD5 (exit **4** on mismatch).
-3. **Previews and analysis.** `make_previews.py` writes previews and thumbnails. `analyze.py` then runs **jina-clip-v1** (scene vector) and **InsightFace** (faces) on each preview, and the results go into `items/<id>.item.json` (exit **7** if this crashes).
-4. **Safety check, then delete.** If any old iCloud item isn't in the download folder, nothing is deleted (exit **5**). Otherwise, if *Free up iCloud space* is on, the archived items are removed from iCloud and go to Recently Deleted.
-5. **Recent photos.** If the account has *Show recent photos* on, `icloudpd` downloads photos newer than the cut-off (since the last recent sync, minus 2 days of overlap) into a temporary folder. Only previews are made (`RECENT=true`, items marked `archived: false`); the originals are thrown away because they're still in iCloud. They're archived properly once they're old enough.
-6. **Wrap up.** Save a manifest and the refreshed session. `state.py run` records the result on the account and as a `RUN#` history row.
+0. **Session.** Restore the iCloud session and check it works without 2FA. Otherwise exit with code **2**. Record when Apple's trust in the session runs out (`session_expires`, from the `HSA-TRUST` cookie); a daily `check_sessions` job emails a week before.
+1. **Plan.** `staging.py` turns the files already in S3 into *placeholders* in the staging folder. These are sparse files with the right size and no data, so icloudpd's name-and-size check skips them. A placeholder is never uploaded, because placeholders are tracked in a list. `icloudpd --only-print-filenames` then lists what's still missing, which gives the progress total. Those files are grouped into batches of whole months under `BATCH_UNITS`, with videos weighing 25.
+2. **Per batch.** `icloudpd` downloads that date window (with a day of overlap) into staging. The new files are moved to their own folder, uploaded with `rclone` using the configured storage class, and verified by size and MD5 (exit **4** on mismatch). Previews and analysis follow: `make_previews.py`, then **jina-clip-v1** and **InsightFace** via `analyze.py`, into `items/<id>.item.json` (exit **7** if this crashes). The batch's files then become placeholders, which frees the disk. During the one-off re-download after a previews upgrade, `upgrade_through` records progress so a retry resumes.
+3. **Safety check, then delete.** With every real file or placeholder in staging, any old iCloud item that icloudpd would still download means nothing is deleted (exit **5**). Otherwise, if *Free up iCloud space* is on, old items are removed from iCloud and go to Recently Deleted. Anything that appeared in between is archived as a final "late arrivals" batch.
+4. **Recent photos.** If the account has *Show recent photos* on, `icloudpd` downloads photos newer than the cut-off (since the last recent sync, minus 2 days of overlap) into a temporary folder. Only previews are made (`RECENT=true`, items marked `archived: false`); the originals are discarded because they're still in iCloud. They're archived properly once they're old enough.
+5. **Wrap up.** Save a manifest of the files archived this run and the refreshed session. `state.py run` records the result on the account and as a `RUN#` history row.
 
 Videos and Live Photos get an H.264 MP4 preview (`videos/<path>.mp4`: up to 1280×720 for videos, 720×720 without sound for Live Photos) so they play in any browser.
 

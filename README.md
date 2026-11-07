@@ -77,7 +77,7 @@ Almost everything happens in the web app:
 | **People** | Name faces, add nicknames (`son, my son`), **This is me**, merge duplicates |
 | **Albums** | Your **Favourites** (each person has their own) and shared family albums |
 | **Map** | Every photo with a location, clustered; the photos in view are listed under the map |
-| **Settings → iCloud accounts** | Connect / **Reconnect** (when Apple asks again, about every 2 months), **Archive now**, how long to keep in iCloud, **Free up iCloud space**, **Show recent photos**, pause, run **History** |
+| **Settings → iCloud accounts** | Connect / **Reconnect** (when Apple asks again, about every 2 months), **Archive now**, how long to keep in iCloud, **Free up iCloud space**, **Show recent photos**, pause, **Watch live** (what the archiver is doing right now, with a progress bar), run **History** |
 | **Settings → Family access** | Invite people, make them admins, remove them |
 
 From the computer that runs Keepsake:

@@ -7,7 +7,8 @@ Most day-to-day work happens in the web app under **Settings**. This page covers
 | Alert | What it means | What to do |
 |---|---|---|
 | Archive run failed, **exit code 2** | Apple wants that iCloud account to sign in again (about every 2 months) | **Settings → iCloud accounts → Reconnect**, then type the code from the phone. The Photos page also shows a banner. |
-| Exit code **3** | Download from iCloud failed | Often temporary; the next run retries. The account card shows the message. "iCloud setup is not complete" means: sign in at icloud.com once, and if Advanced Data Protection is on, enable **Access iCloud Data on the Web**. |
+| **"Keepsake: reconnect … iCloud soon"** | Apple's sign-in for that account runs out within a week (it lasts about 2 months) | **Settings → iCloud accounts → Reconnect** and type the code from the phone. The Photos page shows a banner too. If you miss it, archiving just pauses until you reconnect. |
+| Exit code **3** | Listing or downloading from iCloud failed | Often temporary; the next run retries. The account card shows the message. "iCloud setup is not complete" means: sign in at icloud.com once, and if Advanced Data Protection is on, enable **Access iCloud Data on the Web**. |
 | Exit code **4** | A file in S3 didn't match its download | Nothing was deleted. **Archive now** again; if it repeats, check `make logs A=<account>`. |
 | Exit code **5** | Some old items in iCloud weren't downloaded | Nothing was deleted. Usually clears up on the next run. |
 | Exit code **6** | Removing photos from iCloud failed | Check the logs. Items already removed are in iCloud's Recently Deleted. |
@@ -25,6 +26,14 @@ Each account's past runs (when, how long, what happened) are under **Settings �
 3. You type the 6-digit code from your iPhone. The task passes it to Apple, saves the trusted session to S3, and marks the account **Connected**.
 
 If it fails, the card says why. The common causes are a wrong password, an old code, or iCloud web access being off.
+
+## How big libraries are handled
+
+Each run first lists what's still to archive. Photos already in the archive are skipped, so a monthly run only downloads new ones. The rest is split into batches of months that fit comfortably on the archiver's 200 GB disk. Videos count 25 times a photo, and `BATCH_UNITS`, about 6,000 photos per batch, sets the size. Each batch is downloaded, uploaded, verified and given previews, and then its disk space is freed before the next batch starts. The account card shows a progress bar ("3,214 of 41,380 files").
+
+If a run stops partway, everything finished so far stays archived, and the next run carries on from there. Nothing is removed from iCloud until a final check confirms that every old photo is in the archive.
+
+After an upgrade that changes previews (such as playable videos), the next run downloads everything once more to rebuild them. This one-off run takes as long as the first one did.
 
 ## Freeing up iCloud space
 

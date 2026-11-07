@@ -66,6 +66,7 @@ export const api = {
   runAccount: (id) => request(`/api/accounts/${id}/run`, { method: "POST" }),
 
   runs: (id) => request(`/api/accounts/${id}/runs`),
+  activity: (id) => request(`/api/accounts/${id}/activity`),
 
   itemsByIds: (ids) => request(`/api/items${qs({ ids: ids.join(",") })}`),
   favorite: (id, on) => request(`/api/items/${id}/favorite`, { method: on ? "PUT" : "DELETE" }),

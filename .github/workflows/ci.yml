@@ -13,7 +13,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install "boto3==1.43.114" "moto[dynamodb,s3,ssm]" pytest
-      - run: pytest -q api/tests
+      - run: pytest -q api/tests archiver/tests
       - name: Archiver scripts compile
         run: python -m py_compile archiver/*.py
 

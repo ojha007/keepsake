@@ -257,3 +257,26 @@ resource "aws_scheduler_schedule" "monthly" {
     }
   }
 }
+
+# Daily: email a week before Apple's sign-in for an account runs out (about every 2 months), so archiving
+# never stops unexpectedly. Same Lambda and role as the monthly run.
+resource "aws_scheduler_schedule" "session_check" {
+  name                         = "${local.name}-session-check"
+  schedule_expression          = "cron(17 9 * * ? *)"
+  schedule_expression_timezone = var.schedule_timezone
+
+  flexible_time_window {
+    mode                      = "FLEXIBLE"
+    maximum_window_in_minutes = 30
+  }
+
+  target {
+    arn      = aws_lambda_function.api.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input    = jsonencode({ job = "check_sessions" })
+    retry_policy {
+      maximum_retry_attempts       = 2
+      maximum_event_age_in_seconds = 3600
+    }
+  }
+}

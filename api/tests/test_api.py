@@ -69,6 +69,25 @@ class FakeEcs:
         return {"tasks": [{"taskArn": f"arn:task/{len(self.calls)}"}], "failures": []}
 
 
+class FakeSns:
+    def __init__(self):
+        self.sent = []
+
+    def publish(self, TopicArn, Subject, Message):
+        self.sent.append((TopicArn, Subject, Message))
+
+
+class FakeLogs:
+    def __init__(self):
+        self.streams = {}
+
+    def get_log_events(self, logGroupName, logStreamName, **_):
+        if logStreamName not in self.streams:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no"}}, "GetLogEvents")
+        return {"events": [{"timestamp": 1700000000000 + i * 1000, "message": m} for i, m in enumerate(self.streams[logStreamName])]}
+
+
 class FakeLambda:
     def invoke(self, Payload, **_):
         api.handler(json.loads(Payload), None)
@@ -107,7 +126,7 @@ def env(monkeypatch):
         store.client.cache_clear()
         store.table.cache_clear()
         auth._api_key = None
-        fakes = {"s3vectors": FakeVectors(), "lambda": FakeLambda(), "ecs": FakeEcs()}
+        fakes = {"s3vectors": FakeVectors(), "lambda": FakeLambda(), "ecs": FakeEcs(), "sns": FakeSns(), "logs": FakeLogs()}
         real = store.client
 
         def client(name):
@@ -227,7 +246,8 @@ def test_icloud_accounts_flow(env):
     st, acc, _ = call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "Amir@iCloud.com", "password": "pw1"}, sid=sid)
     assert st == 200 and acc["id"] == "amir" and acc["status"] == "linking" and "password" not in acc
     assert env["ecs"].calls[-1] == {"MODE": "link", "HOUSEHOLD_ID": "home", "ACCOUNT_ID": "amir", "ICLOUD_USERNAME": "amir@icloud.com",
-                                    "KEEP_DAYS": "365", "DELETE_FROM_ICLOUD": "false", "PREVIEW_RECENT": "true", "RECENT_SINCE": ""}
+                                    "KEEP_DAYS": "365", "DELETE_FROM_ICLOUD": "false", "PREVIEW_RECENT": "true", "RECENT_SINCE": "",
+                                    "PREVIEWS_DONE": "0", "UPGRADE_THROUGH": ""}
     assert boto3.client("ssm").get_parameter(Name=store.password_param("home", "amir"), WithDecryption=True)["Parameter"]["Value"] == "pw1"
     assert call("POST", "/api/accounts", body={"name": "Amir 2", "apple_id": "amir@icloud.com", "password": "x"}, sid=sid)[0] == 409
 
@@ -257,6 +277,62 @@ def test_icloud_accounts_flow(env):
     assert [a["id"] for a in me["accounts"]] == ["amir", "partner"] and "apple_id" not in me["accounts"][0]
     assert call("DELETE", "/api/accounts/partner", sid=sid)[0] == 200
     assert [a["id"] for a in call("GET", "/api/accounts", sid=sid)[1]["accounts"]] == ["amir"]
+
+
+def test_sign_in_expiry_warning(env, monkeypatch):
+    monkeypatch.setattr(jobs, "ALERTS_TOPIC", "arn:topic")
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("POST", "/api/accounts", body={"name": "Partner", "apple_id": "p@icloud.com", "password": "y"}, sid=sid)
+    now = store.now()
+    store.update_account("home", "amir", status="linked", session_expires=now + 5 * 86400)
+    store.update_account("home", "partner", status="linked", session_expires=now + 40 * 86400)
+
+    assert jobs.check_sessions() == {"warned": ["home/amir"]}
+    (topic, subject, text), = env["sns"].sent
+    assert topic == "arn:topic" and "Amir" in subject and "about 5 days" in text and "Reconnect" in text
+    assert jobs.check_sessions() == {"warned": []}  # once per sign-in, not every day
+    assert api.handler({"job": "check_sessions"}, None) == {"warned": []}
+
+    store.update_account("home", "amir", session_expires=now + 60 * 86400)  # reconnected: new sign-in
+    store.update_account("home", "partner", session_expires=now - 3600, status="linked")
+    assert jobs.check_sessions() == {"warned": ["home/partner"]} and "has run out" in env["sns"].sent[-1][2]
+    me = call("GET", "/api/me", sid=sid)[1]
+    assert {a["id"]: a["session_expires"] for a in me["accounts"]} == {"amir": now + 60 * 86400, "partner": now - 3600}
+
+
+def test_activity_log(env, monkeypatch):
+    monkeypatch.setattr(api, "ARCHIVER_LOG_GROUP", "/ecs/keepsake-archiver")
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    st, act, _ = call("GET", "/api/accounts/amir/activity", sid=sid)  # link task not started logging yet
+    assert st == 200 and act == {"running": True, "lines": []}
+
+    store.update_account("home", "amir", status="linked", message="")
+    call("POST", "/api/accounts/amir/run", sid=sid)
+    task = store.get_account("home", "amir")["last_run"]["task"].rsplit("/", 1)[-1]
+    env["logs"].streams[f"run/archiver/{task}"] = [
+        "2026-11-07T11:20:59Z [amir] Archiving photos & videos created before 2025-11-07",
+        "2026-11-07 11:21:03 INFO     Downloading /root/staging/2019/06/IMG_0003.HEIC",       # old format, untagged
+        "[amir] 2026-11-07 11:21:04 WARNING  Could not download /root/batch/2019/06/IMG_9.MOV",  # new, tagged
+        "2026-11-07T11:22:00Z [amir] WARN: couldn't update status",
+        "[amir] icloudpd --username a@icloud.com --password hunter2",                             # never shown
+        "[amir] something with password in it",
+        "Transferred:   1.2 GiB / 3 GiB, 40%, 12 MiB/s, ETA 2m",
+    ]
+    st, act, _ = call("GET", "/api/accounts/amir/activity", sid=sid)
+    assert act["running"] is True
+    assert [(x["level"], x["text"]) for x in act["lines"]] == [
+        ("info", "Archiving photos & videos created before 2025-11-07"),
+        ("info", "Downloading 2019/06/IMG_0003.HEIC"),
+        ("warning", "Could not download 2019/06/IMG_9.MOV"),
+        ("warning", "couldn't update status"),
+        ("info", "Transferred:   1.2 GiB / 3 GiB, 40%, 12 MiB/s, ETA 2m"),
+    ]
+    assert "hunter2" not in json.dumps(act)
+    # people outside the household can't read it
+    _, other = sign_in(env, "stranger@y.com")
+    assert call("GET", "/api/accounts/amir/activity", sid=other)[0] in (401, 403, 404)
 
 
 def test_search_is_scoped_to_household(env):

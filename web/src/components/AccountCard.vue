@@ -1,6 +1,7 @@
 <script setup>
 // One linked iCloud account in Settings: status, last run, and its archiving options.
 import { computed, ref } from "vue";
+import ActivityLog from "./ActivityLog.vue";
 import { api } from "../lib/api.js";
 import { refreshSession, toast, toastError } from "../lib/session.js";
 import { timeAgo } from "../lib/time.js";
@@ -9,6 +10,7 @@ const props = defineProps({ account: { type: Object, required: true } });
 const emit = defineEmits(["changed", "reconnect"]);
 const busy = ref(false);
 const history = ref(null); // null = hidden
+const showActivity = ref(false);
 
 async function toggleHistory() {
   if (history.value) {
@@ -39,6 +41,12 @@ const STATUS = {
 const status = computed(() => STATUS[props.account.status] || [props.account.status, "warn"]);
 const run = computed(() => props.account.last_run || null);
 const running = computed(() => ["starting", "running"].includes(run.value?.state));
+const progress = computed(() => {
+  const r = run.value;
+  if (!running.value || !r?.progress_total) return null;
+  const done = Math.min(r.progress_done || 0, r.progress_total);
+  return { done, total: r.progress_total, pct: Math.round((done / r.progress_total) * 100) };
+});
 const runText = computed(() => {
   const r = run.value;
   if (!r) return "No archive runs yet";
@@ -71,6 +79,17 @@ function toggleDelete(e) {
   }
   update({ delete_from_icloud: on }, on ? "iCloud space will be freed after each archive run" : "Photos will stay in iCloud too");
 }
+
+// When Apple will ask for a new code (about every 2 months). Shown so reconnecting is never a surprise.
+const session = computed(() => {
+  const exp = props.account.session_expires;
+  if (!exp || props.account.status !== "linked") return null;
+  const days = Math.round((exp * 1000 - Date.now()) / 86400000);
+  const date = new Date(exp * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  if (days <= 0) return { text: "Apple's sign-in has run out. Reconnect to keep archiving.", level: "bad" };
+  if (days <= 14) return { text: `Apple's sign-in runs out in ${days} day${days === 1 ? "" : "s"} (${date}). Reconnect now to avoid a gap.`, level: "warn" };
+  return { text: `Apple's sign-in is good until about ${date}.`, level: "" };
+});
 
 const months = computed(() => Math.round((props.account.keep_days || 365) / 30.4));
 const KEEP = [[183, "6 months"], [365, "1 year"], [730, "2 years"], [1095, "3 years"]];
@@ -113,6 +132,11 @@ async function remove() {
 
     <p v-if="account.status !== 'linked' && account.message" class="note">{{ account.message }}</p>
     <p class="small run" :class="{ failed: run?.state === 'failed' }">{{ runText }}</p>
+    <div v-if="progress" class="progress" role="progressbar" :aria-valuenow="progress.done" aria-valuemin="0" :aria-valuemax="progress.total">
+      <div class="bar"><span :style="{ width: progress.pct + '%' }"></span></div>
+      <span class="small muted">{{ progress.done.toLocaleString() }} of {{ progress.total.toLocaleString() }} files · {{ progress.pct }}%</span>
+    </div>
+    <p v-if="session" class="small session" :class="session.level">{{ session.text }}</p>
 
     <div class="options">
       <label class="field inline"><span>Keep in iCloud</span>
@@ -134,11 +158,15 @@ async function remove() {
     <div class="actions">
       <button v-if="account.status === 'linked'" class="btn small primary" :disabled="busy || running" @click="runNow">
         {{ running ? "Archiving…" : "Archive now" }}</button>
-      <button v-if="account.status !== 'linked'" class="btn small primary" @click="emit('reconnect', account)">Reconnect</button>
+      <button v-if="account.status !== 'linked' || session?.level" class="btn small primary" @click="emit('reconnect', account)">Reconnect</button>
       <button v-else class="btn small" @click="emit('reconnect', account)">Reconnect</button>
+      <button class="btn small ghost" :aria-expanded="showActivity" @click="showActivity = !showActivity">
+        {{ showActivity ? "Hide activity" : running ? "Watch live" : "Activity" }}</button>
       <button class="btn small ghost" :aria-expanded="Boolean(history)" @click="toggleHistory">{{ history ? "Hide history" : "History" }}</button>
       <button class="btn small ghost danger" @click="remove">Remove</button>
     </div>
+
+    <ActivityLog v-if="showActivity" :account-id="account.id" />
 
     <ul v-if="history" class="history">
       <li v-if="!history.length" class="muted">No finished runs yet.</li>
@@ -163,6 +191,12 @@ h3 { margin: 0; font-size: 16px; }
 .note { font-size: 13px; background: var(--surface-2); padding: 8px 10px; border-radius: 10px; margin: 10px 0 0; }
 .run { margin-top: 10px; color: var(--muted); }
 .run.failed { color: var(--danger); }
+.progress { display: grid; gap: 4px; margin-top: 8px; }
+.progress .bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.progress .bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.6s ease; }
+.session { margin-top: 6px; color: var(--muted); }
+.session.warn { color: #9a6a12; }
+.session.bad { color: var(--danger); }
 .options { display: grid; gap: 8px; margin: 12px 0; }
 .field.inline { display: flex; align-items: center; gap: 10px; margin: 0; }
 .field.inline .input { width: auto; padding: 6px 10px; }

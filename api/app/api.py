@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import secrets
 import time
@@ -170,7 +171,8 @@ def _own_person(ctx, pid: str) -> dict:
 
 # ---------- me & household ----------
 def _account_summary(a: dict, full: bool) -> dict:
-    out = {"id": a["id"], "name": a["name"], "status": a.get("status"), "message": a.get("message", "")}
+    out = {"id": a["id"], "name": a["name"], "status": a.get("status"), "message": a.get("message", ""),
+           "session_expires": a.get("session_expires")}
     if full:
         out.update({"apple_id": a["apple_id"], "keep_days": a.get("keep_days"), "paused": a.get("paused", False),
                     "delete_from_icloud": a.get("delete_from_icloud", False), "last_run": a.get("last_run"),
@@ -617,6 +619,58 @@ def account_runs(ctx, aid):
     return {"runs": [{k: v for k, v in store.from_dynamo(r).items() if k in keep} for r in rows]}
 
 
+ARCHIVER_LOG_GROUP = os.environ.get("ARCHIVER_LOG_GROUP", "")
+_TS = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?\s*")
+_TAG = re.compile(r"^\[[A-Za-z0-9_-]{1,40}\]\s*")
+_LEVEL = re.compile(r"^(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\b:?\s*")
+_PATHS = re.compile(r"(?:/[\w.-]+)*/(?:staging|batch|recent|extra|previews-out|recent-out)/")
+
+
+def _activity_line(message: str) -> tuple[str, str] | None:
+    """One archiver log line made readable: no timestamps/tags/container paths, and nothing secret."""
+    text = message.strip()
+    for _ in range(3):  # "<ts> [acct] <ts> INFO ..." in any order
+        text = _TAG.sub("", _TS.sub("", text))
+    level = "info"
+    m = _LEVEL.match(text)
+    if m:
+        level = {"WARN": "warning", "CRITICAL": "error"}.get(m.group(1), m.group(1).lower())
+        text = text[m.end():]
+    if text.startswith(("WARN:", "ERROR:")):
+        level = "warning" if text.startswith("WARN") else "error"
+    text = _PATHS.sub("", text).strip()
+    if not text or "password" in text.lower() or text.startswith(("icloudpd ", "rclone ")):
+        return None
+    return level, text[:300]
+
+
+def account_activity(ctx, aid):
+    """The latest archiver job's log for this account (link or archive run), newest last."""
+    a = _own_account(ctx, aid)
+    run = a.get("last_run") or {}
+    task = run.get("task")
+    if a.get("task") and (not task or int(a.get("link_started") or 0) > int(run.get("started") or 0)):
+        task = a["task"]  # connecting is more recent than the last archive run
+    out = {"running": run.get("state") in ("starting", "running") or a.get("status") in ("linking", "needs_code", "verifying"),
+           "lines": []}
+    if not task or not ARCHIVER_LOG_GROUP:
+        return out
+    stream = f"run/archiver/{task.rsplit('/', 1)[-1]}"
+    try:
+        events = client("logs").get_log_events(logGroupName=ARCHIVER_LOG_GROUP, logStreamName=stream,
+                                               startFromHead=False, limit=150)["events"]
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ResourceNotFoundException":  # task still starting
+            return out
+        raise
+    for ev in events:
+        line = _activity_line(ev.get("message", ""))
+        if line:
+            out["lines"].append({"t": ev["timestamp"] // 1000, "level": line[0], "text": line[1]})
+    out["lines"] = out["lines"][-80:]
+    return out
+
+
 # ---------- favourites (per person) ----------
 def items_batch(ctx):
     ids = [i for i in (ctx["qs"].get("ids") or "").split(",") if re.fullmatch(r"[0-9a-f]{20}", i)][:100]
@@ -815,6 +869,8 @@ def run_job(event):
         merge_people(event["from"], event["into"])
     elif event["job"] == "dispatch":
         return jobs.dispatch(event)
+    elif event["job"] == "check_sessions":
+        return jobs.check_sessions(event)
     elif event["job"] == "backfill":
         return backfill()
     return {"ok": True}
@@ -905,6 +961,7 @@ ROUTES = [  # method, path, handler, admin only
     ("POST", rf"/api/accounts/{ACCOUNT}/code", account_code, True),
     ("POST", rf"/api/accounts/{ACCOUNT}/run", account_run, True),
     ("GET", rf"/api/accounts/{ACCOUNT}/runs", account_runs, True),
+    ("GET", rf"/api/accounts/{ACCOUNT}/activity", account_activity, True),
     ("GET", r"/api/members", members_list, True),
     ("POST", r"/api/members", member_invite, True),
     ("PATCH", r"/api/members/([^/]+)", member_update, True),
