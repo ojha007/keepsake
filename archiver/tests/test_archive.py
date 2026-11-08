@@ -1,0 +1,341 @@
+"""The pyicloud-based archiver (archive.py + ledger.py) against a fake iCloud library and a fake AWS (moto)."""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from moto import mock_aws
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import archive  # noqa: E402
+import icloud  # noqa: E402
+import ledger  # noqa: E402
+
+HH, ACC, BUCKET, STATE = "home", "amir", "archive-test", "state-test"
+PREFIX = f"households/{HH}/{ACC}"
+NOW = datetime.now(timezone.utc)
+
+
+def days_ago(n):
+    return NOW - timedelta(days=n)
+
+
+def content(asset_id, kind, size):
+    return (f"{asset_id}:{kind}:".encode() * (size // 8 + 2))[:size]
+
+
+def make_asset(aid, name, created, kind="photo", size=1000, adjusted=0, live=0):
+    a = icloud.Asset(id=aid, filename=name, created=created, kind=kind)
+    stem, ext = os.path.splitext(name)
+    names = icloud.version_names(name, name, f"{stem}.JPEG" if adjusted else None, bool(live))
+    a.versions.append(icloud.Version("original", names["original"], size, f"u:{aid}:original"))
+    if adjusted:
+        a.versions.append(icloud.Version("adjusted", names["adjusted"], adjusted, f"u:{aid}:adjusted"))
+    if live:
+        a.versions.append(icloud.Version("live", names["live"], live, f"u:{aid}:live"))
+    return a
+
+
+class FakeCloud:
+    def __init__(self, assets, fail=(), auth=None, stale=()):
+        self.library = {a.id: a for a in assets}
+        self.fail, self.auth, self.stale, self.refreshed = set(fail), auth, set(stale), []
+        self.downloads, self.deleted = [], []
+
+    def connect(self, ask_code=None):
+        if self.auth:
+            raise self.auth
+
+    def assets(self, on_progress=None):
+        return iter(sorted(self.library.values(), key=lambda a: a.created, reverse=True))
+
+    refreshed: list
+
+    def refresh(self, assets):
+        self.refreshed.append([a.id for a in assets])
+        for a in assets:
+            if a.id in self.stale:  # a fresh link works
+                self.stale.discard(a.id)
+
+    def download(self, v, dest, attempts=1, on_retry=None):
+        aid = v.url.split(":")[1]
+        if aid in self.stale:
+            if not on_retry:
+                raise OSError("410 link expired")
+            on_retry()
+        if aid in self.fail:
+            raise OSError("network down")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(content(aid, v.kind, v.size))
+        self.downloads.append(v.url)
+        return "sha-" + aid
+
+    def delete(self, a):
+        self.deleted.append(a.id)
+        del self.library[a.id]
+
+
+class FakeState:
+    def __init__(self):
+        self.fields, self.runs = {}, []
+
+    def set_fields(self, **f):
+        self.fields.update(f)
+
+    def run_fields(self, **f):
+        self.runs.append(f)
+
+    def password(self):
+        return "pw"
+
+    def record_session(self, d):
+        return (0, "estimate")
+
+    def wait_code(self, seconds=600):
+        return "123456"
+
+
+@pytest.fixture()
+def aws(monkeypatch, tmp_path):
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-southeast-2")
+    monkeypatch.setenv("TABLE", "photos")
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-southeast-2"})
+        boto3.client("s3").create_bucket(Bucket=STATE, CreateBucketConfiguration={"LocationConstraint": "ap-southeast-2"})
+        boto3.client("dynamodb").create_table(
+            TableName="photos", BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}, {"AttributeName": "sk", "AttributeType": "S"}],
+            KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}])
+        ledger.table.cache_clear()
+        yield tmp_path
+
+
+def config(tmp_path, **env):
+    base = {"HOUSEHOLD_ID": HH, "ACCOUNT_ID": ACC, "ICLOUD_USERNAME": "a@icloud.com", "ARCHIVE_BUCKET": BUCKET,
+            "STATE_BUCKET": STATE, "AWS_REGION": "ap-southeast-2", "KEEP_DAYS": "365", "WORK_DIR": str(tmp_path / "work"),
+            "PREVIEWS_DONE": "2"}
+    return archive.Config({**base, **{k: str(v) for k, v in env.items()}})
+
+
+def run(tmp_path, cloud, monkeypatch, **env):
+    """One archive run. Previews are faked: each asset gets previews/<first file>.jpg."""
+    made = []
+
+    def fake_previews(self, staging, groups, recent):
+        for g in groups:
+            made.append((g, recent))
+            boto3.client("s3").put_object(Bucket=BUCKET, Key=f"{PREFIX}/previews/{g[0]}.jpg", Body=b"p")
+    monkeypatch.setattr(archive.Run, "previews", fake_previews)
+    st = FakeState()
+    cfg = config(tmp_path, **env)
+    code = archive.archive(cfg, st, archive.Store(cfg), lambda *a: cloud, ledger)
+    return code, st, made
+
+
+def s3_photos():
+    s3 = boto3.client("s3")
+    out = {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=f"{PREFIX}/photos/"):
+        for o in page.get("Contents", []):
+            out[o["Key"][len(PREFIX) + 8:]] = o["Size"]
+    return out
+
+
+def put_old(rel, size, preview=True):
+    s3 = boto3.client("s3")
+    s3.put_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{rel}", Body=b"x" * size, StorageClass="DEEP_ARCHIVE")
+    if preview:
+        s3.put_object(Bucket=BUCKET, Key=f"{PREFIX}/previews/{rel}.jpg", Body=b"p")
+
+
+# ------------------------------------------------------------------------------------------------ tests
+def test_names_follow_the_icloudpd_layout():
+    assert icloud.version_names("IMG_1.HEIC", "IMG_1.HEIC", "IMG_1.JPEG", True) == {
+        "original": "IMG_1.HEIC", "adjusted": "IMG_1-adjusted.JPEG", "live": "IMG_1_HEVC.MOV"}
+    assert icloud.version_names("IMG_2.JPG", "IMG_2.JPG", None, True)["live"] == "IMG_2.MOV"
+    assert icloud.clean_name("a/b:c?.HEIC") == "a_b_c_.HEIC"
+    assert archive.norm_stem("IMG_1-adjusted-12345.JPEG") == "img_1" and archive.norm_stem("IMG_1_HEVC.MOV") == "img_1"
+
+
+def test_adopts_what_icloudpd_archived_and_archives_the_rest(aws, monkeypatch):
+    d = days_ago(800)
+    month = d.strftime("%Y/%m")
+    # icloudpd's files: a Live Photo with an edit, and a clash it de-duplicated with "-<size>"
+    put_old(f"{month}/IMG_1.HEIC", 1000)
+    put_old(f"{month}/IMG_1-adjusted.JPEG", 400, preview=False)
+    put_old(f"{month}/IMG_1_HEVC.MOV", 300, preview=False)
+    put_old(f"{month}/IMG_2.HEIC", 500)
+    put_old(f"{month}/IMG_2-777.HEIC", 777)
+    assets = [make_asset("A1", "IMG_1.HEIC", d, "live", 1000, adjusted=400, live=300),
+              make_asset("A2", "IMG_2.HEIC", d, size=500),
+              make_asset("A3", "IMG_2.HEIC", d + timedelta(hours=1), size=777),
+              make_asset("A4", "IMG_9.HEIC", d, size=900),                       # never archived
+              make_asset("A5", "IMG_2.HEIC", d + timedelta(hours=2), size=600),  # name taken by another photo
+              make_asset("R1", "IMG_5.HEIC", days_ago(10), size=200)]           # recent: preview only
+    cloud = FakeCloud(assets)
+    code, st, made = run(aws, cloud, monkeypatch)
+    assert code == 0, st.runs[-1]
+
+    rows = ledger.load(HH, ACC)
+    assert rows["A1"]["adopted"] and set(rows["A1"]["files"]) == {"original", "adjusted", "live"}
+    assert rows["A3"]["files"]["original"]["key"] == f"{month}/IMG_2-777.HEIC"
+    # only the new photos were downloaded and uploaded
+    assert sorted(u.split(":")[1] for u in cloud.downloads) == ["A4", "A5", "R1"]
+    photos = s3_photos()
+    assert photos[f"{month}/IMG_9.HEIC"] == 900
+    clash = rows["A5"]["files"]["original"]["key"]
+    assert clash == f"{month}/IMG_2-A5.HEIC" and photos[clash] == 600 and photos[f"{month}/IMG_2.HEIC"] == 500
+    assert boto3.client("s3").head_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{clash}")["Metadata"]["sha256"] == "sha-A5"
+    # the recent photo got previews but its original wasn't archived
+    assert rows["R1"]["recent_at"] and not rows["R1"].get("archived_at") and not any("IMG_5" in k for k in photos)
+    assert ([["%s/IMG_5.HEIC" % days_ago(10).strftime("%Y/%m")], True]) in [[g, r] for g, r in made]
+    assert st.runs[-1]["state"] == "ok" and "Archived 2 new files" in st.runs[-1]["message"]
+    assert st.fields["ledger"]["assets"] == 5 and st.fields["ledger"]["freed_bytes"] == 0
+
+    # a second run has nothing to do
+    cloud.downloads.clear()
+    code, st, made = run(aws, cloud, monkeypatch)
+    assert code == 0 and cloud.downloads == [] and "Nothing new to archive" in st.runs[-1]["message"]
+
+
+def test_previews_upgrade_redownloads_only_what_needs_it(aws, monkeypatch):
+    d = days_ago(500)
+    m = f"{d:%Y/%m}"
+    put_old(f"{m}/IMG_1.HEIC", 100)                                 # plain photo with a preview: current
+    put_old(f"{m}/IMG_2.HEIC", 200)
+    put_old(f"{m}/IMG_2_HEVC.MOV", 50, preview=False)              # Live Photo, no playable copy yet: redo
+    put_old(f"{m}/IMG_3.HEIC", 300)
+    put_old(f"{m}/IMG_3_HEVC.MOV", 60, preview=False)
+    boto3.client("s3").put_object(Bucket=BUCKET, Key=f"{PREFIX}/videos/{m}/IMG_3.HEIC.mp4", Body=b"v")  # current
+    cloud = FakeCloud([make_asset("A1", "IMG_1.HEIC", d, size=100),
+                       make_asset("A2", "IMG_2.HEIC", d, "live", 200, live=50),
+                       make_asset("A3", "IMG_3.HEIC", d, "live", 300, live=60)])
+    code, st, made = run(aws, cloud, monkeypatch, PREVIEWS_DONE=0)  # the account never recorded new previews
+    assert code == 0 and sorted(cloud.downloads) == ["u:A2:live", "u:A2:original"]
+    assert made == [([f"{m}/IMG_2.HEIC", f"{m}/IMG_2_HEVC.MOV"], False)]
+    assert "Nothing new to archive" in st.runs[-1]["message"]  # previews redone, nothing uploaded again
+    assert all(r["previews_version"] == archive.PREVIEWS_VERSION for r in ledger.load(HH, ACC).values())
+
+
+def test_frees_icloud_space_only_for_verified_assets(aws, monkeypatch):
+    old = [make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i), size=100 + i) for i in range(4)]
+    recent = make_asset("R1", "IMG_R.HEIC", days_ago(5))
+    cloud = FakeCloud([*old, recent], fail={"A3"})
+    code, st, _ = run(aws, cloud, monkeypatch)  # first: archive only
+    assert code == archive.EXIT_INCOMPLETE and cloud.deleted == []
+    assert "1 item(s) couldn't be downloaded" in st.runs[-1]["message"]
+
+    # someone damaged A2's archived copy: it must not be removed from iCloud
+    rows = ledger.load(HH, ACC)
+    boto3.client("s3").put_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{rows['A2']['files']['original']['key']}", Body=b"oops")
+    code, st, _ = run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
+    assert code == archive.EXIT_INCOMPLETE  # A3 still failing
+    assert sorted(cloud.deleted) == ["A0", "A1"]  # not A2 (bad copy), not A3 (not archived), not R1 (recent)
+    rows = ledger.load(HH, ACC)
+    assert rows["A0"]["deleted_at"] and not rows["A2"].get("deleted_at")
+    assert st.fields["ledger"]["freed_bytes"] == 100 + 101 and st.fields["ledger"]["freed_files"] == 2
+
+
+def test_items_deleted_on_a_phone_are_noted(aws, monkeypatch):
+    a = make_asset("A1", "IMG_1.HEIC", days_ago(400))
+    cloud = FakeCloud([a])
+    run(aws, cloud, monkeypatch)
+    cloud.library.clear()
+    code, _, _ = run(aws, cloud, monkeypatch)
+    assert code == 0 and ledger.load(HH, ACC)["A1"]["gone_at"]
+
+
+def test_expired_session_asks_to_reconnect(aws, monkeypatch):
+    code, st, _ = run(aws, FakeCloud([], auth=icloud.AuthNeeded("2fa")), monkeypatch)
+    assert code == archive.EXIT_RECONNECT and st.fields["status"] == "needs_reconnect"
+    assert st.runs[-1]["state"] == "failed" and st.runs[-1]["exit_code"] == 2
+
+
+def test_icloud_outage_stops_before_anything_is_removed(aws, monkeypatch):
+    assets = [make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i)) for i in range(4)]
+    cloud = FakeCloud(assets, fail={a.id for a in assets})
+    code, st, _ = run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
+    assert code == archive.EXIT_ICLOUD and cloud.deleted == [] and "Nothing was deleted" in st.runs[-1]["message"]
+
+
+def test_download_links_are_refreshed_in_chunks(aws, monkeypatch):
+    monkeypatch.setattr(archive, "LINK_CHUNK", 2)
+    cloud = FakeCloud([make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i)) for i in range(5)], stale={"A0", "A3"})
+    code, _, _ = run(aws, cloud, monkeypatch)
+    assert code == 0 and [len(c) for c in cloud.refreshed] == [2, 2, 1] and len(s3_photos()) == 5
+
+
+def test_an_expired_link_is_refreshed_before_retrying(tmp_path, monkeypatch):
+    monkeypatch.setattr(icloud.time, "sleep", lambda s: None)
+    c = icloud.ICloud("a", "b", str(tmp_path))
+    v = icloud.Version("original", "IMG_1.HEIC", 5, "https://expired")
+
+    def chunks(url):
+        if url == "https://expired":
+            raise OSError("410 Gone")
+        yield b"hello"
+    monkeypatch.setattr(c, "_chunks", chunks)
+    refreshed = []
+
+    def refresh():
+        refreshed.append(1)
+        v.url = "https://fresh"
+    sha = c.download(v, str(tmp_path / "x" / "IMG_1.HEIC"), on_retry=refresh)
+    assert refreshed == [1] and (tmp_path / "x" / "IMG_1.HEIC").read_bytes() == b"hello" and len(sha) == 64
+    with pytest.raises(OSError, match="couldn't download"):
+        c.download(icloud.Version("original", "IMG_2.HEIC", 5, "https://expired"), str(tmp_path / "y"), attempts=2)
+
+
+def test_a_stopped_run_records_that_it_stopped(aws, monkeypatch):
+    class Stopping(FakeCloud):
+        def assets(self, on_progress=None):
+            archive._stopped(15, None)
+    code, st, _ = run(aws, Stopping([]), monkeypatch)
+    assert code == 143 and st.runs[-1]["state"] == "failed" and "stopped before it finished" in st.runs[-1]["message"]
+
+    # stopped in the middle of downloading: the "skip a bad photo" handler mustn't swallow it
+    class StopsMidway(FakeCloud):
+        def download(self, v, dest, attempts=1, on_retry=None):
+            if v.url.startswith("u:A2"):
+                archive._stopped(15, None)
+            return super().download(v, dest, attempts, on_retry)
+    cloud = StopsMidway([make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i)) for i in range(4)])
+    monkeypatch.setattr(archive, "LINK_CHUNK", 1)
+    code, st, _ = run(aws, cloud, monkeypatch)
+    assert code == 143 and "stopped" in st.runs[-1]["message"]
+    assert len(cloud.downloads) < 4
+
+
+def test_batches_fit_the_disk(aws, monkeypatch):
+    cloud = FakeCloud([make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i), size=600) for i in range(5)])
+    code, st, made = run(aws, cloud, monkeypatch, BATCH_GB=1.5e-6)  # 1,500 bytes: two photos per batch
+    assert code == 0 and len(s3_photos()) == 5
+    batches = [r["message"] for r in st.runs if str(r.get("message", "")).endswith(": done")]
+    assert batches == ["Batch 1 of 3: done", "Batch 2 of 3: done", "Batch 3 of 3: done"]
+    assert max(r.get("progress_done", 0) for r in st.runs) == 5
+
+
+def test_recent_photo_keeps_its_place_when_archived_later(aws, monkeypatch):
+    d = days_ago(100)
+    month = d.strftime("%Y/%m")
+    put_old(f"{month}/IMG_1.HEIC", 50)  # an unrelated older photo already has the name
+    cloud = FakeCloud([make_asset("R1", "IMG_1.HEIC", d, size=80)])
+    run(aws, cloud, monkeypatch)
+    planned = ledger.load(HH, ACC)["R1"]["paths"]["original"]
+    assert planned == f"{month}/IMG_1-R1.HEIC"
+    code, _, _ = run(aws, cloud, monkeypatch, KEEP_DAYS=30)  # now it's old enough to archive
+    assert code == 0 and ledger.load(HH, ACC)["R1"]["files"]["original"]["key"] == planned and s3_photos()[planned] == 80
+
+
+def test_link_types_in_the_code_from_the_website(aws):
+    class TwoFactorCloud(FakeCloud):
+        def connect(self, ask_code=None):
+            self.code = ask_code()
+
+    cloud = TwoFactorCloud([])
+    st = FakeState()
+    cfg = config(aws, MODE="link")
+    assert archive.link(cfg, st, archive.Store(cfg), lambda *a: cloud) == 0
+    assert cloud.code == "123456" and st.fields["status"] == "linked"
