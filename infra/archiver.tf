@@ -105,6 +105,13 @@ resource "aws_iam_role_policy" "task" {
         Condition = { StringEquals = { "kms:ViaService" = "ssm.${var.region}.amazonaws.com" } }
       },
       {
+        Sid       = "ArchiveLedger" # one row per iCloud asset: what's archived where, what's been removed from iCloud
+        Effect    = "Allow"
+        Action    = ["dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:PutItem", "dynamodb:GetItem"]
+        Resource  = aws_dynamodb_table.photos.arn
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ASSET#*"] } }
+      },
+      {
         Sid       = "ReportStatus" # progress, 2FA code hand-off; only account records
         Effect    = "Allow"
         Action    = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"] # PutItem: run history
@@ -183,6 +190,8 @@ resource "aws_ecs_task_definition" "archiver" {
     name      = "archiver"
     image     = "${aws_ecr_repository.archiver.repository_url}:${var.image_tag}"
     essential = true
+    # time to save progress when stopped (SIGTERM) before ECS force-stops it
+    stopTimeout = 120
     # Per run (set by the API when it starts a task): MODE, HOUSEHOLD_ID, ACCOUNT_ID, ICLOUD_USERNAME,
     # KEEP_DAYS, DELETE_FROM_ICLOUD
     environment = [
@@ -193,6 +202,7 @@ resource "aws_ecs_task_definition" "archiver" {
       { name = "AWS_REGION", value = var.region },
       { name = "STORAGE_CLASS", value = var.storage_class },
       { name = "FACES_ENABLED", value = tostring(var.faces_enabled) },
+      { name = "ARCHIVER_ENGINE", value = var.archiver_engine },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -259,7 +269,7 @@ resource "aws_scheduler_schedule" "monthly" {
 }
 
 # Daily: email a week before Apple's sign-in for an account runs out (about every 2 months), so archiving
-# never stops unexpectedly. Same Lambda and role as the monthly run.
+# never stops unexpectedly, and update the Storage & savings numbers. Same Lambda and role as the monthly run.
 resource "aws_scheduler_schedule" "session_check" {
   name                         = "${local.name}-session-check"
   schedule_expression          = "cron(17 9 * * ? *)"
@@ -273,7 +283,7 @@ resource "aws_scheduler_schedule" "session_check" {
   target {
     arn      = aws_lambda_function.api.arn
     role_arn = aws_iam_role.scheduler.arn
-    input    = jsonencode({ job = "check_sessions" })
+    input    = jsonencode({ job = "daily" })
     retry_policy {
       maximum_retry_attempts       = 2
       maximum_event_age_in_seconds = 3600

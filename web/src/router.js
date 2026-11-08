@@ -13,6 +13,7 @@ export function createKeepsakeRouter() {
       { path: "/map", name: "map", component: () => import("./views/MapView.vue") },
       { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue") },
       { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue"), meta: { bare: true } },
+      { path: "/s/:token", name: "shared", component: () => import("./views/SharedAlbumView.vue"), meta: { public: true, bare: true } },
       { path: "/signin", name: "signin", component: () => import("./views/SignInView.vue"), meta: { public: true, bare: true } },
       { path: "/:pathMatch(.*)*", redirect: "/" },
     ],

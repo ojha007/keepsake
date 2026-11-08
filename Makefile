@@ -16,7 +16,7 @@ PY_IMAGE := python:3.12-slim
 
 .DEFAULT_GOAL := help
 .PHONY: help init configure deploy workos web push push-archiver push-api logs logs-indexer logs-api \
-        status open retry backfill plan test test-api test-web lint fmt clean
+        status open retry backfill stop plan test test-api test-web lint fmt clean
 
 help: ## Show this help
 	@echo "Keepsake: make <target>"
@@ -70,6 +70,9 @@ open: ## Print the web app address
 retry: ## Retry photos that failed to index
 	@$(K) retry-indexing
 
+stop: ## Stop archive runs in progress (A=account for just one); everything finished is kept
+	@$(K) stop $(A)
+
 backfill: ## After an upgrade: bring already-indexed photos up to date (e.g. put them on the map)
 	@$(K) backfill
 
@@ -78,7 +81,7 @@ test: test-api test-web ## Run all tests (in Docker)
 
 test-api: ## Backend tests (Python, in Docker)
 	@docker run --rm -v "$(CURDIR):/src" -w /src $(PY_IMAGE) sh -c \
-	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
+	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" "pyicloud==2026.10.1" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
 
 test-web: ## Web app tests (Vue, in Docker)
 	@bin/npm ci --loglevel=error

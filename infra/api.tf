@@ -50,6 +50,12 @@ resource "aws_iam_role_policy" "api" {
     Version = "2012-10-17"
     Statement = concat(local.common_lambda_statements, [
       { Effect = "Allow", Action = ["s3:GetObject", "s3:RestoreObject"], Resource = "${aws_s3_bucket.archive.arn}/*" },
+      { # Storage & savings: add up each account's archive
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket"]
+        Resource  = aws_s3_bucket.archive.arn
+        Condition = { StringLike = { "s3:prefix" = ["households/*"] } }
+      },
       { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = "arn:aws:lambda:${var.region}:${data.aws_caller_identity.me.account_id}:function:${var.project}-api" },
       { # iCloud passwords (write/delete) and the WorkOS key (read)
         Effect = "Allow"
@@ -70,6 +76,11 @@ resource "aws_iam_role_policy" "api" {
         Condition = { ArnLike = { "ecs:cluster" = aws_ecs_cluster.this.arn } }
       },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn] },
+      { # notice runs whose task has stopped without reporting back
+        Effect   = "Allow"
+        Action   = ["ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:${var.region}:${data.aws_caller_identity.me.account_id}:task/${aws_ecs_cluster.this.name}/*"
+      },
       # "reconnect soon" emails
       { Effect = "Allow", Action = ["sns:Publish"], Resource = aws_sns_topic.alerts.arn },
       { # the Activity panel: read an archiver run's log
@@ -148,7 +159,7 @@ resource "aws_lambda_function" "api" {
   package_type  = "Image"
   image_uri     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
   architectures = ["arm64"]
-  timeout       = 29
+  timeout       = 120  # web requests are still cut off at 30 s by API Gateway; background jobs get longer
   memory_size   = 3008 # loads the text model on the first search after a cold start
   image_config {
     command = ["api.handler"]

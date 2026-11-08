@@ -31,6 +31,13 @@ from pathlib import Path
 VIDEO = {".mov", ".mp4", ".m4v", ".avi", ".3gp"}
 VIDEO_UNITS = 25  # ~100 MB video vs ~4 MB photo
 MONTH = re.compile(r"^(\d{4})/(\d{2})/")
+# icloudpd names a Live Photo's video IMG_1.HEIC -> IMG_1_HEVC.MOV, and edits IMG_1-adjusted.HEIC (same as make_previews.py)
+STEM_SUFFIXES = re.compile(r"(-adjusted|-alternative|_HEVC)$", re.IGNORECASE)
+
+
+def stem(rel: str) -> str:
+    p = Path(rel)
+    return str(p.parent / STEM_SUFFIXES.sub("", p.stem)).lower()
 
 
 def read_list(path: str) -> set[str]:
@@ -77,7 +84,7 @@ def units(rel: str, stems: set[str]) -> int:
     if p.suffix.lower() not in VIDEO:
         return 1
     # A Live Photo's short video sits next to its photo (same name): it's small.
-    return 1 if str(p.with_suffix("")).lower() in stems else VIDEO_UNITS
+    return 1 if stem(rel) in stems else VIDEO_UNITS
 
 
 def plan(log_path: str, prefix: str, max_units: int, lo: str = "", hi: str = "") -> list[tuple[str, str, int]]:
@@ -88,7 +95,7 @@ def plan(log_path: str, prefix: str, max_units: int, lo: str = "", hi: str = "")
             line = line.strip()
             if line.startswith(prefix):
                 files.append(line[len(prefix):])
-    stems = {str(Path(r).with_suffix("")).lower() for r in files if Path(r).suffix.lower() not in VIDEO}
+    stems = {stem(r) for r in files if Path(r).suffix.lower() not in VIDEO}
     months: OrderedDict[str, list[int]] = OrderedDict()
     for rel in sorted(files):
         m = MONTH.match(rel)

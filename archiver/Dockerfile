@@ -20,7 +20,11 @@ RUN set -eux; \
     rm -rf /tmp/rclone*; \
     rclone version
 
-# icloudpd (pinned)
+# pyicloud (pinned): the archiver talks to iCloud Photos through it (asset IDs, downloads, delete by ID)
+ARG PYICLOUD_VERSION=2026.10.1
+RUN pip install --no-cache-dir "pyicloud==${PYICLOUD_VERSION}" && python -c "import pyicloud"
+
+# icloudpd (pinned): kept for one release as a fallback (ARCHIVER_ENGINE=icloudpd)
 RUN pip install --no-cache-dir "icloudpd==${ICLOUDPD_VERSION}" && icloudpd --version
 
 # preview generation (HEIC support via pillow-heif wheels) + open-source models (ONNX, CPU)
@@ -34,9 +38,9 @@ RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --create-home --uid 1000 archiver
-COPY --chmod=0755 archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
+COPY --chmod=0755 archive.py icloud.py ledger.py archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
 
 USER archiver
 WORKDIR /home/archiver
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/usr/local/bin/archive.sh"]
+CMD ["python", "/usr/local/bin/archive.py"]

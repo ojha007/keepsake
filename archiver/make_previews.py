@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Make web previews + search metadata for the photos/videos in a staging folder.
 
-    make_previews.py <staging_dir> <out_dir> <household_id> <account_id>
+    make_previews.py <staging_dir> <out_dir> <household_id> <account_id> [groups.json]
+
+groups.json (from archive.py) lists which files belong to each asset; without it, files are grouped by name.
 
 For every item (a photo, a Live Photo = image + _HEVC.MOV, or a video) it writes:
     <out>/previews/<rel>.jpg       1600px JPEG for the viewer and for AI indexing
@@ -234,11 +236,16 @@ def process(staging: str, out: str, household: str, member: str, files: list[str
 
 
 def main() -> int:
-    if len(sys.argv) != 5:
+    if len(sys.argv) not in (5, 6):
         print(__doc__, file=sys.stderr)
         return 2
     staging, out, household, member = sys.argv[1:5]
-    groups = group_files(Path(staging))
+    if len(sys.argv) == 6:  # the archiver knows which files belong to each asset (from Apple): use that
+        listed = json.loads(Path(sys.argv[5]).read_text())
+        groups = {(str(i), ""): [Path(staging, rel) for rel in g if Path(staging, rel).is_file()] for i, g in enumerate(listed)}
+        groups = {k: v for k, v in groups.items() if v}
+    else:  # no list (the icloudpd script): group by file name
+        groups = group_files(Path(staging))
     ok = failed = 0
     workers = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))
     with ProcessPoolExecutor(max_workers=workers) as pool:

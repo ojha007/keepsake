@@ -22,7 +22,10 @@ onMounted(async () => {
 async function add(album) {
   try {
     const r = await api.addToAlbum(album.id, props.itemIds);
-    toast(r.added ? `Added to ${album.name}` : `Already in ${album.name}`);
+    const n = props.itemIds.length;
+    if (!r.added) toast(`Already in ${album.name}`);
+    else if (n === 1) toast(`Added to ${album.name}`);
+    else toast(r.added === n ? `Added ${n} photos to ${album.name}` : `Added ${r.added} to ${album.name} (${n - r.added} were already there)`);
     emit("close");
   } catch (err) {
     toastError(err);

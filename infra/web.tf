@@ -48,7 +48,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: ${local.s3_img_host} ${local.map_tiles}",
         "media-src 'self' ${local.s3_img_host}",
-        "connect-src 'self'",
+        "connect-src 'self' ${local.s3_img_host}", # downloading several photos as one zip
         "font-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",
@@ -194,5 +194,17 @@ resource "aws_s3_object" "web_config" {
       condition     = fileexists("${local.web_dist}/index.html")
       error_message = "The web app hasn't been built yet. Run ./keepsake deploy (it builds web/ first)."
     }
+  }
+}
+
+# The browser fetches previews straight from the archive bucket to put several photos in one zip download.
+# Read-only, and only from this app's own address; the links themselves are still signed and expire in an hour.
+resource "aws_s3_bucket_cors_configuration" "archive" {
+  bucket = aws_s3_bucket.archive.id
+  cors_rule {
+    allowed_methods = ["GET", "HEAD"]
+    allowed_origins = ["https://${aws_cloudfront_distribution.web.domain_name}"]
+    allowed_headers = ["*"]
+    max_age_seconds = 3600
   }
 }

@@ -151,6 +151,7 @@ ${B}Everyday${N} (iCloud accounts, family and runs are managed in the web app)
   ./keepsake open                      print the web app address
   ./keepsake status                    web address and indexing health
   ./keepsake logs <archiver|indexer|api> [account]   follow logs
+  ./keepsake stop [account]            stop archive runs in progress (everything finished is kept)
 
 ${B}Advanced${N}
   ./keepsake push [archiver|api]       rebuild and push container images only
@@ -296,12 +297,29 @@ cmd_status() {
   echo "${B}Indexing${N}       $waiting waiting, $dlq failed$( [[ "$dlq" != 0 && "$dlq" != "?" ]] && echo "  (fix the cause, then ./keepsake retry-indexing)")"
 }
 
+# Stop running archiver tasks (all, or one account's). The archiver saves its progress and records "stopped".
+cmd_stop() {
+  need_tfvars; deployed; aws_env
+  local cluster want="${1:-}" arn account n=0
+  cluster="$(tf_out cluster)"
+  for arn in $(aws ecs list-tasks --cluster "$cluster" --desired-status RUNNING --query 'taskArns[]' --output text); do
+    [[ "$arn" == None ]] && continue
+    account="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$arn" --include TAGS \
+      --query "tasks[0].tags[?key=='account'].value | [0]" --output text)"
+    [[ -n "$want" && "$account" != "$want" ]] && continue
+    aws ecs stop-task --cluster "$cluster" --task "$arn" --reason "Stopped with ./keepsake stop" >/dev/null
+    ok "Stopping the run for ${account:-?} (${arn##*/}). It saves its progress first, which can take up to 2 minutes."
+    n=$((n + 1))
+  done
+  (( n > 0 )) || say "No archive runs in progress${want:+ for $want}."
+}
+
 cmd_backfill() {
   need_tfvars; deployed; aws_env
-  say "Updating existing photos for the map (runs in the background)"
+  say "Updating existing photos for the map and the timeline (runs in the background)"
   aws lambda invoke --function-name "$(setting project keepsake)-api" --invocation-type Event \
     --cli-binary-format raw-in-base64-out --payload '{"job":"backfill"}' /dev/null >/dev/null
-  ok "Started. Photos indexed earlier appear on the map within a few minutes."
+  ok "Started. Photos indexed earlier appear on the map and in the year rail within a few minutes."
 }
 
 cmd_retry_indexing() {
@@ -327,6 +345,7 @@ main() {
     open) need_tfvars; deployed; tf_out web_url; echo ;;
     retry-indexing) cmd_retry_indexing ;;
     backfill) cmd_backfill ;;
+    stop) cmd_stop "$@" ;;
     tf|terraform) terraform "$@" ;;
     aws) aws "$@" ;;
     *) cmd_help; die "Unknown command: $cmd" ;;

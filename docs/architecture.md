@@ -36,10 +36,10 @@ Keepsake is serverless. Nothing runs between archive runs except Lambdas that wa
 ```
 Web app ──POST /api/accounts {name, apple_id, password}──► API ──► SSM (password) + ACCOUNT record (status=linking)
                                                                └──► ECS RunTask (MODE=link)
-Archiver: icloudpd --auth-only, stdin = a pipe
-   Apple asks for a code ──► state.py set status=needs_code ──► web app (polling) shows the code box
+Archiver (archive.py): pyicloud signs in with the password
+   Apple asks for a code ──► status=needs_code ──► web app (polling) shows the code box
 Web app ──POST /api/accounts/{id}/code──► API stores pending_code (status=verifying)
-Archiver: state.py wait-code ──► writes the code into icloudpd's pipe ──► success
+Archiver: state.wait_code() ──► pyicloud validate_2fa_code + trust_session ──► success
    ──► session cookies → S3, status=linked ──► web app shows "Connected"
 ```
 
@@ -47,14 +47,23 @@ Archive runs update `last_run` (state, message, files, exit code) on the account
 
 ## An archive run, step by step
 
-`archiver/archive.sh` with `MODE=archive`:
+`archiver/archive.py` with `MODE=archive`. It talks to iCloud through the **pyicloud** library (`icloud.py`) and keeps an **archive ledger** (`ledger.py`): one DynamoDB row per iCloud asset, keyed by Apple's asset ID.
 
-0. **Session.** Restore the iCloud session and check it works without 2FA. Otherwise exit with code **2**. Record when Apple's trust in the session runs out (`session_expires`, from the `HSA-TRUST` cookie); a daily `check_sessions` job emails a week before.
-1. **Plan.** `staging.py` turns the files already in S3 into *placeholders* in the staging folder. These are sparse files with the right size and no data, so icloudpd's name-and-size check skips them. A placeholder is never uploaded, because placeholders are tracked in a list. `icloudpd --only-print-filenames` then lists what's still missing, which gives the progress total. Those files are grouped into batches of whole months under `BATCH_UNITS`, with videos weighing 25.
-2. **Per batch.** `icloudpd` downloads that date window (with a day of overlap) into staging. The new files are moved to their own folder, uploaded with `rclone` using the configured storage class, and verified by size and MD5 (exit **4** on mismatch). Previews and analysis follow: `make_previews.py`, then **jina-clip-v1** and **InsightFace** via `analyze.py`, into `items/<id>.item.json` (exit **7** if this crashes). The batch's files then become placeholders, which frees the disk. During the one-off re-download after a previews upgrade, `upgrade_through` records progress so a retry resumes.
-3. **Safety check, then delete.** With every real file or placeholder in staging, any old iCloud item that icloudpd would still download means nothing is deleted (exit **5**). Otherwise, if *Free up iCloud space* is on, old items are removed from iCloud and go to Recently Deleted. Anything that appeared in between is archived as a final "late arrivals" batch.
-4. **Recent photos.** If the account has *Show recent photos* on, `icloudpd` downloads photos newer than the cut-off (since the last recent sync, minus 2 days of overlap) into a temporary folder. Only previews are made (`RECENT=true`, items marked `archived: false`); the originals are discarded because they're still in iCloud. They're archived properly once they're old enough.
-5. **Wrap up.** Save a manifest of the files archived this run and the refreshed session. `state.py run` records the result on the account and as a `RUN#` history row.
+1. **Session.** Restore the saved iCloud session; if Apple wants a new 2FA code, exit **2** (Reconnect). Record when Apple's trust runs out (`session_expires`); a daily job emails a week before.
+2. **List.** Every asset in the library, with its Apple asset ID, capture date, and each file's exact size: original, edited (`-adjusted`), and a Live Photo's video (`_HEVC.MOV`).
+3. **Ledger and adoption.** Load the ledger. Assets archived before the ledger existed (by icloudpd) are *adopted*: matched to their files in S3 by month folder, name stem and exact byte size, and recorded, so nothing is uploaded twice and item IDs (paths) don't change.
+4. **Archive what's missing,** oldest first, in batches under `BATCH_GB` (40 GB; the disk is 200 GB). For each asset:
+   - **Download:** stream each file to disk; the size must match Apple's.
+   - **Upload:** to S3 with the configured storage class. S3 checks each transfer's checksum and rejects a corrupt upload; then the size is confirmed (exit **4** otherwise). The SHA-256 is kept in the object's metadata and the ledger.
+   - **Previews and analysis:** `make_previews.py` gets the exact file groups from the ledger, then **jina-clip-v1** and **InsightFace** via `analyze.py` (exit **7** if this crashes).
+   - **Ledger rows** are written after every batch, so a stopped run carries on where it left off.
+
+   A file that won't download is skipped and retried next run (the run ends with exit **5** so you hear about it); a whole batch failing means an iCloud outage (exit **3**). After a previews upgrade, assets are downloaded again for new previews but never re-uploaded.
+5. **Recent photos** (if *Show recent photos* is on): previews only (`archived: false`); the planned archive paths are kept on the ledger row, so the photo keeps the same place and Keepsake item when it's archived later.
+6. **Free up iCloud space** (if on): assets older than *Keep in iCloud* whose every file is in the ledger, is still in S3 at the right size (checked again just before), and has previews are moved to iCloud's Recently Deleted **one Apple asset ID at a time**. Nothing else is ever removed. Five failures in a row stop the run (exit **6**).
+7. **Wrap up.** Assets that have vanished from iCloud (deleted on a phone) are noted (`gone_at`). Ledger totals go on the account for **Storage & savings** (`freed_bytes` is exact). A JSON manifest of the changed ledger rows and the refreshed session go to the state bucket.
+
+`ARCHIVER_ENGINE=icloudpd` (Terraform `archiver_engine`) switches back to the previous script, `archive.sh`, for one release.
 
 Videos and Live Photos get an H.264 MP4 preview (`videos/<path>.mp4`: up to 1280×720 for videos, 720×720 without sound for Live Photos) so they play in any browser.
 
@@ -93,6 +102,12 @@ The scene text becomes a vector with the same model. Then:
 | `HH#<hh>` | `ALBUM#<id>` | an album: name, count, cover |
 | `ALBUM#<id>` | `ITEM#<item>` | a photo in that album |
 | `FAV#<hh>#<email>` | `ITEM#<item>` | one person's favourite |
+| `ASSET#<hh>#<account>` | `<Apple asset ID>` | the archive ledger: files (key, size, SHA-256), archived/adopted, previews version, recent, deleted from iCloud, gone |
+| `MONTHS#<hh>` | `<account>#<YYYY-MM>` | photos in that month (`count`), for the timeline's year rail; added to by the indexer, recounted by `backfill` |
+| `SHARE#<token>` | `META` | an album share link: household, album, expires (TTL); looked up without sign-in |
+| `HH#<hh>` | `SHARE#<album>#<token>` | the same link, for listing and turning off; `views` counts opens |
+
+Account rows also carry `storage` (originals, previews and video sizes, counted daily by the `daily` job) and `delete_enabled_at`, used for **Storage & savings**.
 
 `ITEM#` rows with a GPS position also carry `gsi3pk = GEO#<hh>` / `gsi3sk = <taken_at>#<id>`. `gsi3` is a sparse index that projects only `id, lat, lon, taken_at, member`, so the map loads every location in one cheap query. **On this day** queries `gsi1` per account for today's date in each earlier year, using the browser's time zone.
 

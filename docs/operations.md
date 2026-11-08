@@ -10,7 +10,7 @@ Most day-to-day work happens in the web app under **Settings**. This page covers
 | **"Keepsake: reconnect … iCloud soon"** | Apple's sign-in for that account runs out within a week (it lasts about 2 months) | **Settings → iCloud accounts → Reconnect** and type the code from the phone. The Photos page shows a banner too. If you miss it, archiving just pauses until you reconnect. |
 | Exit code **3** | Listing or downloading from iCloud failed | Often temporary; the next run retries. The account card shows the message. "iCloud setup is not complete" means: sign in at icloud.com once, and if Advanced Data Protection is on, enable **Access iCloud Data on the Web**. |
 | Exit code **4** | A file in S3 didn't match its download | Nothing was deleted. **Archive now** again; if it repeats, check `make logs A=<account>`. |
-| Exit code **5** | Some old items in iCloud weren't downloaded | Nothing was deleted. Usually clears up on the next run. |
+| Exit code **5** | A few old photos couldn't be downloaded | Everything else was archived (and, if it's on, freed from iCloud). The ones that failed stay in iCloud and are retried next run; **Watch live** names them. |
 | Exit code **6** | Removing photos from iCloud failed | Check the logs. Items already removed are in iCloud's Recently Deleted. |
 | Exit code **7** | Previews/analysis crashed | Nothing was deleted. Check the logs. |
 | `keepsake-index-stuck` | Some photos failed to index 5 times | `make logs-indexer` to see why. After fixing, run `make retry`. |
@@ -27,13 +27,25 @@ Each account's past runs (when, how long, what happened) are under **Settings �
 
 If it fails, the card says why. The common causes are a wrong password, an old code, or iCloud web access being off.
 
+## The archive ledger (since the pyicloud archiver)
+
+Every photo and video has a row in the ledger, keyed by Apple's asset ID: where each of its files is in S3 (with size and SHA-256), when it was archived, and whether Keepsake has removed it from iCloud. That's what makes runs resumable, keeps monthly runs to new photos only, and lets **Free up iCloud space** remove exactly the photos that are verified in the archive, one asset at a time.
+
+**The first run after upgrading** lists your library and *adopts* everything icloudpd already archived (matched by month, name and exact size), so nothing is uploaded again and photos keep their place in albums, favourites and people. The log says how many it found. If Apple doesn't accept the saved session in the new library's format, the account shows **Reconnect** once.
+
+**Stopping a run:** `make stop` (or `make stop A=amir` for one account). The archiver saves the ledger rows of everything finished and records "stopped"; the next run carries on. If a run ever dies without reporting back, the app notices within a few minutes (it asks ECS) and **Archive now** works again.
+
+**Download links:** Apple's download links expire after a few minutes, so the archiver fetches fresh ones for every 40 photos just before downloading them, and again before retrying a failed download.
+
+**Going back to icloudpd** if something's wrong: set `archiver_engine = "icloudpd"` in `infra/terraform.tfvars` and `make deploy`. The ledger stays and is used again when you switch back.
+
 ## How big libraries are handled
 
-Each run first lists what's still to archive. Photos already in the archive are skipped, so a monthly run only downloads new ones. The rest is split into batches of months that fit comfortably on the archiver's 200 GB disk. Videos count 25 times a photo, and `BATCH_UNITS`, about 6,000 photos per batch, sets the size. Each batch is downloaded, uploaded, verified and given previews, and then its disk space is freed before the next batch starts. The account card shows a progress bar ("3,214 of 41,380 files").
+Each run lists the library, checks the ledger, and archives only what's missing, oldest first, in batches of up to `BATCH_GB` (40 GB) so they fit on the archiver's 200 GB disk. Each batch is downloaded, uploaded, verified and given previews, and then its disk space is freed before the next starts. The account card shows a progress bar ("3,214 of 41,380"), and **Watch live** shows each step.
 
-If a run stops partway, everything finished so far stays archived, and the next run carries on from there. Nothing is removed from iCloud until a final check confirms that every old photo is in the archive.
+If a run stops partway, everything finished so far is recorded in the ledger and the next run carries on. A photo that won't download is skipped and retried next time. Nothing is removed from iCloud unless that exact photo is verified in the archive.
 
-After an upgrade that changes previews (such as playable videos), the next run downloads everything once more to rebuild them. This one-off run takes as long as the first one did.
+After an upgrade that changes previews (such as playable videos), the next run downloads archived photos once more to rebuild their previews. Originals aren't uploaded again.
 
 ## Freeing up iCloud space
 
@@ -84,6 +96,14 @@ Change code or settings, then run `make deploy`. It rebuilds the web app and bot
 - **Database:** DynamoDB has point-in-time recovery (35 days). It holds people names, accounts and members.
 - **Archive bucket:** versioned, and the archiver can't delete from it.
 - **Where personal details live:** in your AWS account. Apple IDs and member emails are in DynamoDB; iCloud passwords and the WorkOS key are in SSM, encrypted.
+
+## Sharing albums with a link
+
+**Album → Share** makes a link that works without signing in, for 1 day, 1 week, 30 days or 90 days. Whoever has the link sees only that album's photos and videos, with their dates, and can download them. People's names, places, cameras and the rest of your library stay private. The dialog shows how many times each link has been opened and lets you **Turn off** a link straight away. Deleting the album turns off all its links. Links are random 32-character codes, and search engines are asked not to index shared pages.
+
+## Storage & savings numbers
+
+These are counted once a day by the same daily job that checks Apple sign-ins, or on demand with **Count now**. The count lists each account's files in S3, which costs a fraction of a cent. **Freed from iCloud** counts everything archived for accounts where *Free up iCloud space* is on and a run has finished since. The cost is an estimate of storage only, using `PRICE_ARCHIVE_GB` and `PRICE_STANDARD_GB` (Sydney prices by default). The real bill is in the AWS billing console, and the budget alert watches it.
 
 ## Switching WorkOS from Staging to Production
 

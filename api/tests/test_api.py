@@ -63,10 +63,15 @@ class FakeVectors:
 class FakeEcs:
     def __init__(self):
         self.calls = []
+        self.stopped = set()
 
     def run_task(self, **kw):
         self.calls.append({e["name"]: e["value"] for e in kw["overrides"]["containerOverrides"][0]["environment"]})
         return {"tasks": [{"taskArn": f"arn:task/{len(self.calls)}"}], "failures": []}
+
+    def describe_tasks(self, cluster, tasks):
+        return {"tasks": [{"taskArn": t, "lastStatus": "STOPPED" if t in self.stopped else "RUNNING",
+                           "stoppedReason": "Task stopped by user" if t in self.stopped else None} for t in tasks]}
 
 
 class FakeSns:
@@ -335,6 +340,24 @@ def test_activity_log(env, monkeypatch):
     assert call("GET", "/api/accounts/amir/activity", sid=other)[0] in (401, 403, 404)
 
 
+def test_a_run_whose_task_stopped_is_not_stuck(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    store.update_account("home", "amir", status="linked", message="")
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 200
+    task = store.get_account("home", "amir")["last_run"]["task"]
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 409  # really running
+
+    # 10 minutes later the task is gone without having reported back
+    run = {**store.get_account("home", "amir")["last_run"], "started": store.now() - 600}
+    store.update_account("home", "amir", last_run=run)
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 409  # still running per ECS
+    env["ecs"].stopped.add(task)
+    acc = call("GET", "/api/accounts", sid=sid)[1]["accounts"][0]
+    assert acc["last_run"]["state"] == "failed" and "Task stopped by user" in acc["last_run"]["message"]
+    assert call("POST", "/api/accounts/amir/run", sid=sid)[0] == 200  # Archive now works again
+
+
 def test_search_is_scoped_to_household(env):
     _, sid = sign_in(env, "owner@x.com")
     for name, apple in (("Amir", "a@icloud.com"), ("Partner", "p@icloud.com")):
@@ -386,7 +409,7 @@ def test_library_features(env):
     _, sid = sign_in(env, "owner@x.com")
     call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
     import datetime as dt
-    today = dt.date.today()
+    today = dt.datetime.now(dt.timezone.utc).date()  # the memories call below asks for UTC (tz=0)
     two_years_ago = today.replace(year=today.year - 2, day=min(today.day, 28))
     a = add_item(1, "home", "amir", f"{two_years_ago.isoformat()}T02:00:00Z", "park", gps={"lat": -37.81, "lon": 144.96})
     b = add_item(2, "home", "amir", "2019-07-01T10:00:00Z", "beach", video=True)
@@ -450,3 +473,129 @@ def test_library_features(env):
                               ExpressionAttributeValues=store.to_dynamo({":g": {"lat": 1.5, "lon": 2.5}}))
     assert api.backfill()["updated"] == 1
     assert len(call("GET", "/api/map", sid=sid)[1]["points"]) == 2
+
+
+def test_thumbnail_focus():
+    box = lambda left, top, w, h: {"box": {"left": left, "top": top, "width": w, "height": h}}  # noqa: E731
+    assert api._focus({"faces": []}) is None
+    assert api._focus({"faces": [box(0.1, 0.2, 0.2, 0.2)]}) == [0.2, 0.3]
+    # two people side by side: between them; a tiny face in the background is ignored
+    assert api._focus({"faces": [box(0.1, 0.2, 0.2, 0.2), box(0.6, 0.2, 0.2, 0.2), box(0.95, 0.9, 0.02, 0.02)]}) == [0.45, 0.3]
+
+
+def test_several_photos_at_once(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    a = add_item(11, "home", "amir", "2019-07-01T10:00:00Z", "park")
+    b = add_item(12, "home", "amir", "2019-07-02T10:00:00Z", "beach", video=True)
+    other = add_item(13, "elsewhere", "zed", "2019-07-03T10:00:00Z", "snow")
+
+    assert call("POST", "/api/favorites", body={"item_ids": []}, sid=sid)[0] == 400
+    st, r, _ = call("POST", "/api/favorites", body={"item_ids": [a, b, other, "bogus"], "fav": True}, sid=sid)
+    assert r["count"] == 2  # never another household's photo
+    assert {i["id"] for i in call("GET", "/api/favorites", sid=sid)[1]["items"]} == {a, b}
+    call("POST", "/api/favorites", body={"item_ids": [a], "fav": False}, sid=sid)
+    assert [i["id"] for i in call("GET", "/api/favorites", sid=sid)[1]["items"]] == [b]
+
+    alb = call("POST", "/api/albums", body={"name": "Trip", "item_ids": [a, b]}, sid=sid)[1]
+    st, r, _ = call("POST", f"/api/albums/{alb['id']}/items/remove", body={"item_ids": [a, b, other]}, sid=sid)
+    assert r["removed"] == 2 and call("GET", f"/api/albums/{alb['id']}", sid=sid)[1]["album"]["count"] == 0
+
+    store.table().update_item(Key={"pk": f"ITEM#{b}", "sk": "META"}, UpdateExpression="SET #t = :v",
+                              ExpressionAttributeNames={"#t": "type"}, ExpressionAttributeValues={":v": "video"})
+    st, d, _ = call("POST", "/api/items/download", body={"item_ids": [a, b, other]}, sid=sid)
+    assert [(f["id"], f["name"]) for f in d["files"]] == [(a, "2019-07-01 IMG_11.jpg"), (b, "2019-07-02 IMG_12.mp4")]
+    assert all(f["url"].startswith("https://") for f in d["files"])
+
+    st, r, _ = call("POST", "/api/items/restore", body={"item_ids": [a, other]}, sid=sid)
+    assert r["started"] == 1
+
+
+def test_share_album_link(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("PATCH", "/api/household", body={"name": "The Smiths"}, sid=sid)
+    a = add_item(21, "home", "amir", "2019-07-01T10:00:00Z", "park", faces="son", gps={"lat": -37.8, "lon": 144.9})
+    b = add_item(22, "home", "amir", "2019-07-02T10:00:00Z", "beach", video=True)
+    alb = call("POST", "/api/albums", body={"name": "Summer", "item_ids": [a, b]}, sid=sid)[1]
+
+    assert call("POST", f"/api/albums/{alb['id']}/shares", body={"days": 3}, sid=sid)[0] == 400
+    st, share, _ = call("POST", f"/api/albums/{alb['id']}/shares", body={"days": 7}, sid=sid)
+    assert st == 200 and len(share["token"]) >= 20
+    token = share["token"]
+
+    # anyone with the link, no sign-in: pictures and dates only
+    st, pub, r = call("GET", f"/api/public/shares/{token}")
+    assert st == 200 and pub["album"] == {"name": "Summer", "count": 2} and pub["from"] == "The Smiths"
+    assert [i["id"] for i in pub["items"]] == [b, a] and pub["items"][0]["video_url"]
+    assert set(pub["items"][1]) == {"id", "type", "taken_at", "duration", "w", "h", "focus", "thumb_url", "preview_url", "video_url"}
+    assert "gps" not in json.dumps(pub) and "people" not in json.dumps(pub) and r["headers"]["x-robots-tag"]
+    assert call("GET", f"/api/albums/{alb['id']}/shares", sid=sid)[1]["shares"][0]["views"] == 1
+
+    # wrong, expired and turned-off links
+    assert call("GET", "/api/public/shares/" + "x" * 32)[0] == 404
+    assert call("GET", "/api/public/shares/../../me")[0] in (401, 404)  # not the public route: needs sign-in
+    store.table().update_item(Key={"pk": f"SHARE#{token}", "sk": "META"}, UpdateExpression="SET expires = :e",
+                              ExpressionAttributeValues={":e": store.now() - 1})
+    assert call("GET", f"/api/public/shares/{token}")[0] == 404
+    token2 = call("POST", f"/api/albums/{alb['id']}/shares", body={"days": 30}, sid=sid)[1]["token"]
+    assert call("GET", f"/api/public/shares/{token2}")[0] == 200
+    assert call("DELETE", f"/api/albums/{alb['id']}/shares/{token2}", sid=sid)[0] == 200
+    assert call("GET", f"/api/public/shares/{token2}")[0] == 404
+    # deleting the album kills its links too
+    token3 = call("POST", f"/api/albums/{alb['id']}/shares", body={"days": 1}, sid=sid)[1]["token"]
+    call("DELETE", f"/api/albums/{alb['id']}", sid=sid)
+    assert call("GET", f"/api/public/shares/{token3}")[0] == 404
+
+
+def test_storage_and_savings(env, monkeypatch):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    add_item(31, "home", "amir", "2019-07-01T10:00:00Z", "park")
+    add_item(32, "home", "amir", "2019-07-02T10:00:00Z", "park")
+    st, s, _ = call("GET", "/api/storage", sid=sid)
+    assert s["totals"]["originals_files"] == 0 and s["updated"] is None  # not counted yet
+
+    assert api.handler({"job": "daily"}, None)["storage"] == {"accounts": 1}
+    s = call("GET", "/api/storage", sid=sid)[1]
+    acc = s["accounts"][0]
+    assert acc["originals_files"] == 2 and acc["originals_bytes"] == 8 and acc["previews_bytes"] == 4 and acc["freed_bytes"] == 0
+
+    # "free up iCloud space" counts once a run has finished with it on
+    call("PATCH", "/api/accounts/amir", body={"delete_from_icloud": True}, sid=sid)
+    assert call("GET", "/api/storage", sid=sid)[1]["accounts"][0]["freed_bytes"] == 0
+    store.update_account("home", "amir", last_run={"state": "ok", "finished": store.now() + 5})
+    assert call("GET", "/api/storage", sid=sid)[1]["totals"]["freed_bytes"] == 8
+
+    call("POST", "/api/members", body={"email": "gran@x.com"}, sid=sid)
+    _, gran = sign_in(env, "gran@x.com")
+    assert call("GET", "/api/storage", sid=gran)[0] == 403
+
+
+def test_timeline_months(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("POST", "/api/accounts", body={"name": "Partner", "apple_id": "p@icloud.com", "password": "y"}, sid=sid)
+    add_item(41, "home", "amir", "2019-04-02T10:00:00Z", "park")
+    add_item(42, "home", "amir", "2019-04-20T10:00:00Z", "park")
+    add_item(43, "home", "partner", "2019-04-21T10:00:00Z", "park")
+    add_item(44, "home", "amir", "2021-12-25T10:00:00Z", "snow")
+    add_item(44, "home", "amir", "2021-12-25T10:00:00Z", "snow")  # delivered twice: counted once
+    add_item(45, "elsewhere", "zed", "2019-04-02T10:00:00Z", "park")
+
+    assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2021-12", 1], ["2019-04", 3]]}
+    assert call("GET", "/api/timeline/months", {"account": "partner"}, sid=sid)[1] == {"months": [["2019-04", 1]]}
+
+    # jumping to a month: the timeline from there down
+    st, tl, _ = call("GET", "/api/timeline", {"before": "2019-05"}, sid=sid)
+    assert [i["taken_at"][:7] for i in tl["items"]] == ["2019-04"] * 3
+
+    # ...and scrolling back up from there: newer photos, newest first
+    st, newer, _ = call("GET", "/api/timeline", {"after": f"{tl['items'][0]['taken_at']}#{tl['items'][0]['id']}"}, sid=sid)
+    assert [i["taken_at"][:7] for i in newer["items"]] == ["2021-12"] and newer["newer"] is False
+
+    # backfill recounts from scratch (fixes drift, drops empty months)
+    store.table().put_item(Item={"pk": "MONTHS#home", "sk": "amir#2001-01", "count": 5})
+    store.table().put_item(Item={"pk": "MONTHS#home", "sk": "amir#2019-04", "count": 99})
+    api.handler({"job": "backfill"}, None)
+    assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2021-12", 1], ["2019-04", 3]]}

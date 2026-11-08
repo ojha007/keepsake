@@ -21,7 +21,7 @@
                                                 │
                      Connect iCloud / Archive now / monthly schedule
                                                 ▼
- iCloud ◄──icloudpd── Archiver (Fargate, one run per iCloud account)
+ iCloud ◄──pyicloud── Archiver (Fargate, one run per iCloud account)
                         link:    sign in to Apple; asks the web app for the 2FA code
                         archive: download old photos → S3 Deep Archive (verified) → previews +
                                  open-source analysis (jina-clip-v1 scenes, InsightFace faces) →
@@ -73,11 +73,14 @@ Almost everything happens in the web app:
 
 | Where | What |
 |---|---|
-| **Photos** | Your whole library by month (recent photos too, marked "still in iCloud"), **On this day** memories, search, play videos and Live Photos, **Get originals** back from deep storage |
+| **Photos** | **Whole / Squares / List** views, a **year rail** on the right to jump anywhere in your library (drag it, or tap a year), and your whole library by month (recent photos too, marked "still in iCloud"), **On this day** memories, search, play videos and Live Photos, **Get originals** back from deep storage |
 | **People** | Name faces, add nicknames (`son, my son`), **This is me**, merge duplicates |
-| **Albums** | Your **Favourites** (each person has their own) and shared family albums |
+| **Albums** | Your **Favourites** (each person has their own) and shared family albums. **Share** an album with a link that works without an account (for 1 day to 90 days; turn it off any time) |
+| **Select** (on any grid) | Tap **Select**, or long-press a photo on a phone, to favourite, add to an album, download as a zip, or get originals back for many photos at once |
 | **Map** | Every photo with a location, clustered; the photos in view are listed under the map |
 | **Settings → iCloud accounts** | Connect / **Reconnect** (when Apple asks again, about every 2 months), **Archive now**, how long to keep in iCloud, **Free up iCloud space**, **Show recent photos**, pause, **Watch live** (what the archiver is doing right now, with a progress bar), run **History** |
+| **Settings → Storage & savings** | How much iCloud space has been freed, what's in the archive, and the estimated monthly storage cost |
+| **Settings → Install the app** | Put Keepsake on your phone's home screen or computer's dock; it opens full-screen like an app |
 | **Settings → Family access** | Invite people, make them admins, remove them |
 
 From the computer that runs Keepsake:
@@ -131,7 +134,7 @@ A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terrafor
 
 ```
 keepsake / Makefile    command-line tool and shortcuts (make help)
-archiver/              Fargate job: icloudpd, rclone, previews, open-source analysis, 2FA hand-off (state.py)
+archiver/              Fargate job: archive.py (pyicloud + the archive ledger), previews, open-source analysis, 2FA hand-off
 api/                   Lambda image: web API, WorkOS sign-in, iCloud account management, indexer (+ tests)
 web/                   Vue 3 web app: setup wizard, photos, people, settings (+ tests)
 infra/                 Terraform: everything in AWS
@@ -143,7 +146,7 @@ docs/                  architecture, operations, WorkOS setup, hosting, screensh
 ## Licences of what's inside
 
 - **Your code:** Keepsake is your code; choose a licence before you share it publicly.
-- **icloudpd and rclone:** MIT.
+- **pyicloud, icloudpd and rclone:** MIT.
 - **jina-clip-v1:** Apache-2.0.
 - **InsightFace buffalo_l face models:** **non-commercial use only**. You'd need a different face model to charge for Keepsake.
-- **Unofficial access to iCloud:** icloudpd uses the same access as iCloud.com. Apple can change iCloud in ways that break it until it's updated. When that happens, runs fail safely and you get an alert; nothing is deleted.
+- **Unofficial access to iCloud:** pyicloud uses the same access as iCloud.com. Apple can change iCloud in ways that break it until it's updated. When that happens, runs fail safely and you get an alert; nothing is deleted.

@@ -88,7 +88,14 @@ def index_item_key(key: str) -> None:
         "indexed_at": int(time.time()),
     }
     table().put_item(Item=to_dynamo(record))
+    count_month(hid, item["member"], item["taken_at"])
     print(json.dumps({"level": "info", "msg": "indexed", "id": item["id"], "faces": len(faces)}))
+
+
+def count_month(hid: str, member: str, taken_at: str, n: int = 1) -> None:
+    """Photos per month per account, for the timeline's year rail (one small row per month)."""
+    table().update_item(Key={"pk": f"MONTHS#{hid}", "sk": f"{member}#{taken_at[:7]}"},
+                        UpdateExpression="ADD #c :n", ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":n": n})
 
 
 def geo_fields(item: dict) -> dict:

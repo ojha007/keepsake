@@ -47,6 +47,8 @@ resource "aws_cloudwatch_event_rule" "task_failed" {
     detail = {
       clusterArn = [aws_ecs_cluster.this.arn]
       lastStatus = ["STOPPED"]
+      # a run you stopped yourself with ./keepsake stop (make stop) isn't a failure: no email
+      stoppedReason = [{ "anything-but" = { prefix = "Stopped with ./keepsake stop" } }]
       "$or" = [
         { containers = { exitCode = [{ "anything-but" = 0 }] } },
         { stopCode = ["TaskFailedToStart"] }
@@ -64,7 +66,7 @@ resource "aws_cloudwatch_event_target" "task_failed" {
       code   = "$.detail.containers[0].exitCode"
       reason = "$.detail.stoppedReason"
     }
-    input_template = "\"Keepsake archive run failed. Task: <group>. Exit code: <code>. Reason: <reason>. Exit code 2 = Apple wants that iCloud account to sign in again: open Keepsake > Settings > iCloud accounts > Reconnect. Exit code 5 = some photos were not downloaded, so nothing was deleted; it retries next month. Exit code 7 = previews could not be made, so nothing was deleted. Logs: CloudWatch log group ${local.log_group} in ${var.region}.\""
+    input_template = "\"Keepsake archive run failed. Task: <group>. Exit code: <code>. Reason: <reason>. What the exit code means: 2 = Apple wants that iCloud account to sign in again (Keepsake > Settings > iCloud accounts > Reconnect). 3 = iCloud couldn't be listed or downloaded from (often temporary). 4 = an upload to the archive didn't verify. 5 = a few photos couldn't be downloaded; everything else was archived and they're retried next run. 6 = removing photos from iCloud kept failing. 7 = previews couldn't be made. 137 or 143 = the run was stopped (out of memory, or stopped by hand); everything finished is kept. Nothing is ever removed from iCloud unless it's verified in the archive. See Settings > iCloud accounts > Activity, or the CloudWatch log group ${local.log_group} in ${var.region}.\""
   }
 }
 

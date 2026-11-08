@@ -15,7 +15,7 @@ def write(path, text):
 def test_plan_groups_months_and_weighs_videos(tmp_path):
     st = str(tmp_path / "staging")
     lines = [f"{st}/2019/01/IMG_{i}.HEIC" for i in range(5)]
-    lines += [f"{st}/2019/01/IMG_0.MOV"]                        # Live Photo video: counts like a photo
+    lines += [f"{st}/2019/01/IMG_0_HEVC.MOV"]                   # Live Photo video (icloudpd's name): counts like a photo
     lines += [f"{st}/2019/02/IMG_9.HEIC", f"{st}/2019/03/CLIP.MOV"]  # a real video weighs 25
     lines += [f"{st}/2020/12/IMG_X.HEIC", "INFO something else"]
     write(str(tmp_path / "plan.log"), "\n".join(lines) + "\n")
@@ -26,6 +26,14 @@ def test_plan_groups_months_and_weighs_videos(tmp_path):
     assert staging.plan(str(tmp_path / "plan.log"), st, 1000, "2019-01-15", "2020-12-10") == [("2019-01-15", "2020-12-10", 9)]
     write(str(tmp_path / "empty.log"), "nothing\n")
     assert staging.plan(str(tmp_path / "empty.log"), st, 10) == []
+
+
+def test_live_photo_names():
+    stems = {staging.stem("2024/04/IMG_0666.HEIC")}
+    assert staging.units("2024/04/IMG_0666_HEVC.MOV", stems) == 1
+    assert staging.units("2024/04/IMG_0666.MOV", stems) == 1
+    assert staging.units("2024/04/IMG_0700.MOV", stems) == staging.VIDEO_UNITS
+    assert staging.stem("2024/03/IMG_0659-adjusted.HEIC") == staging.stem("2024/03/IMG_0659.HEIC")
 
 
 def test_placeholders_retire_and_real_files(tmp_path):

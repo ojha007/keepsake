@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import PhotoGrid from "../components/PhotoGrid.vue";
 import PhotoViewer from "../components/PhotoViewer.vue";
+import ShareDialog from "../components/ShareDialog.vue";
 import { api } from "../lib/api.js";
 import { plural } from "../lib/format.js";
 import { toast, toastError } from "../lib/session.js";
@@ -17,6 +18,7 @@ const next = ref(null);
 const loading = ref(false);
 const viewer = useViewer(items);
 const isFavs = computed(() => route.params.id === "favorites");
+const sharing = ref(false);
 
 async function load(reset = true) {
   loading.value = true;
@@ -62,6 +64,13 @@ async function remove() {
   }
 }
 
+function onRemovedMany(ids) {
+  const gone = new Set(ids);
+  const before = items.value.length;
+  items.value = items.value.filter((it) => !gone.has(it.id));
+  if (album.value) album.value.count -= before - items.value.length;
+}
+
 function onRemoved(id) {
   const i = items.value.findIndex((it) => it.id === id);
   viewer.close();
@@ -79,16 +88,19 @@ function onRemoved(id) {
         <p class="muted">{{ plural(album.count, "photo") }}{{ isFavs ? " · only you can see your favourites" : "" }}</p>
       </div>
       <div v-if="!isFavs" class="row">
+        <button class="btn small primary" :disabled="!album.count" @click="sharing = true">Share</button>
         <button class="btn small" @click="rename">Rename</button>
         <button class="btn small ghost danger" @click="remove">Delete</button>
       </div>
     </div>
-    <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" @open="viewer.open" @more="load(false)" />
+    <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" :album-id="isFavs ? null : route.params.id"
+      @open="viewer.open" @more="load(false)" @removed="onRemovedMany" @unfavourited="isFavs && onRemovedMany($event)" />
     <p v-if="!loading && album && !items.length" class="muted empty">
       {{ isFavs ? "Tap ♡ Favourite on any photo to keep it here." : "Open any photo and tap Add to album to put it here." }}
     </p>
     <PhotoViewer v-if="viewer.index.value >= 0" :items="items" :index="viewer.index.value" :album-id="isFavs ? null : route.params.id"
       @close="viewer.close" @go="viewer.go" @removed="onRemoved" />
+    <ShareDialog v-if="sharing" :album="{ id: route.params.id, name: album.name }" @close="sharing = false" />
   </main>
 </template>
 

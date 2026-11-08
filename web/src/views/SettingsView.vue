@@ -3,7 +3,9 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import AccountCard from "../components/AccountCard.vue";
 import AccountLinker from "../components/AccountLinker.vue";
+import InstallCard from "../components/InstallCard.vue";
 import ModalDialog from "../components/ModalDialog.vue";
+import StorageCard from "../components/StorageCard.vue";
 import { api } from "../lib/api.js";
 import { signOut } from "../lib/auth.js";
 import { refreshSession, session, toast, toastError } from "../lib/session.js";
@@ -110,6 +112,8 @@ const roleLabel = { owner: "Owner", admin: "Admin", member: "Member" };
       <button class="btn" @click="signOut">Sign out</button>
     </section>
 
+    <InstallCard />
+
     <template v-if="session.admin">
       <section class="card">
         <h2>Family name</h2>
@@ -130,6 +134,8 @@ const roleLabel = { owner: "Owner", admin: "Admin", member: "Member" };
         <p v-if="!accounts.length" class="muted">No iCloud accounts yet.</p>
         <AccountCard v-for="a in accounts" :key="a.id" :account="a" @changed="loadAccounts" @reconnect="linking = $event" />
       </section>
+
+      <StorageCard />
 
       <section class="card">
         <h2>Family access</h2>

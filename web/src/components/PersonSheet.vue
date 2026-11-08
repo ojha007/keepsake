@@ -110,7 +110,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKey));
         </label>
       </div>
 
-      <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" @open="viewer.open" @more="loadItems(false)" />
+      <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" :selectable="false" @open="viewer.open" @more="loadItems(false)" />
     </section>
     <PhotoViewer v-if="viewer.index.value >= 0" :items="items" :index="viewer.index.value" @close="viewer.close" @go="viewer.go" />
   </div>

@@ -10,9 +10,13 @@ Models are baked into the image under $MODELS_DIR at build time; nothing is down
 from __future__ import annotations
 
 import os
+import warnings
 
 import numpy as np
 from PIL import Image
+
+# InsightFace calls a scikit-image function that's being renamed; harmless, but it prints once per face found
+warnings.filterwarnings("ignore", message=r".*`estimate` is deprecated", category=FutureWarning)
 
 MODELS_DIR = os.environ.get("MODELS_DIR", "/opt/models")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "jinaai/jina-clip-v1")

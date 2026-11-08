@@ -114,3 +114,13 @@ variable "monthly_budget_usd" {
   type        = number
   default     = 10
 }
+
+variable "archiver_engine" {
+  description = "How the archiver talks to iCloud: pyicloud (asset-by-asset, with the archive ledger) or icloudpd (the previous script, kept as a fallback for one release)."
+  type        = string
+  default     = "pyicloud"
+  validation {
+    condition     = contains(["pyicloud", "icloudpd"], var.archiver_engine)
+    error_message = "archiver_engine must be pyicloud or icloudpd."
+  }
+}

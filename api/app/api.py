@@ -87,6 +87,9 @@ def handler(event, context):
             return auth.login(event)
         if path == "/api/auth/callback" and method == "GET":
             return auth.callback(event)
+        m = re.fullmatch(r"/api/public/shares/([^/]+)", path)
+        if m and method == "GET":
+            return public_share(event, m.group(1))
         if method not in ("GET", "HEAD"):
             # CSRF guard: browsers can't send custom headers cross-site without a CORS preflight, which we never allow
             headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
@@ -132,12 +135,27 @@ def _people_map(hid: str) -> dict[str, dict]:
     return {p["id"]: p for p in store.list_people(hid)}
 
 
+def _focus(item: dict) -> list[float] | None:
+    """Where the people are (x, y as fractions of the photo), so square thumbnails crop around them.
+    Uses the faces found when the photo was archived; tiny background faces are ignored."""
+    boxes = [f["box"] for f in item.get("faces") or [] if f.get("box")]
+    if not boxes:
+        return None
+    area = lambda b: float(b["width"]) * float(b["height"])  # noqa: E731
+    biggest = max(area(b) for b in boxes)
+    boxes = [b for b in boxes if area(b) >= biggest / 4]
+    x1, y1 = min(float(b["left"]) for b in boxes), min(float(b["top"]) for b in boxes)
+    x2 = max(float(b["left"]) + float(b["width"]) for b in boxes)
+    y2 = max(float(b["top"]) + float(b["height"]) for b in boxes)
+    return [round((x1 + x2) / 2, 3), round((y1 + y2) / 2, 3)]
+
+
 def _card(item: dict, people: dict[str, dict], favs: set[str] | None = None) -> dict:
     names = [people[p]["name"] for p in item.get("people", []) if p in people and people[p].get("name")]
     return {"id": item["id"], "account": item["member"], "type": item["type"], "taken_at": item["taken_at"],
             "duration": item.get("duration"), "thumb_url": _url(item["thumb"]), "people": names,
             "w": item.get("width"), "h": item.get("height"), "archived": item.get("archived", True),
-            "fav": item["id"] in favs if favs is not None else False}
+            "fav": item["id"] in favs if favs is not None else False, "focus": _focus(item)}
 
 
 def _favs(ctx) -> set[str]:
@@ -217,6 +235,18 @@ def _tl_key(ctx, aid: str) -> str:
 
 
 def timeline(ctx):
+    after = ctx["qs"].get("after")
+    if after:  # after jumping back in time: the next page of *newer* photos (returned newest first)
+        found: list[dict] = []
+        maybe_more = False
+        for aid in _accounts(ctx):
+            r = table().query(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(_tl_key(ctx, aid)) & Key("gsi1sk").gt(after),
+                              ScanIndexForward=True, Limit=PAGE)
+            found += [store.from_dynamo(i) for i in r["Items"]]
+            maybe_more = maybe_more or "LastEvaluatedKey" in r
+        found.sort(key=lambda i: i["gsi1sk"])
+        page = found[:PAGE]
+        return {"items": _cards(ctx, page[::-1]), "next": None, "newer": maybe_more or len(found) > PAGE}
     before = ctx["qs"].get("before") or "9999"
     items: list[dict] = []
     for aid in _accounts(ctx):
@@ -226,6 +256,18 @@ def timeline(ctx):
     items.sort(key=lambda i: i["gsi1sk"], reverse=True)
     items = items[:PAGE]
     return {"items": _cards(ctx, items), "next": items[-1]["gsi1sk"] if len(items) == PAGE else None}
+
+
+def timeline_months(ctx):
+    """How many photos each month has (newest first), for the year rail. Counts come from small per-month rows
+    kept by the indexer (and recounted by the backfill job), so the whole library's shape loads in one query."""
+    accounts = set(_accounts(ctx))
+    totals: dict[str, int] = {}
+    for r in store.query_all(KeyConditionExpression=Key("pk").eq(f"MONTHS#{ctx['household']}")):
+        member, _, month = r["sk"].rpartition("#")
+        if member in accounts and int(r.get("count", 0)) > 0:
+            totals[month] = totals.get(month, 0) + int(r["count"])
+    return {"months": [[m, n] for m, n in sorted(totals.items(), reverse=True)]}
 
 
 def search(ctx):
@@ -451,8 +493,31 @@ def _start(account: dict, mode: str) -> None:
         store.update_account(account["household"], account["id"], last_run={"state": "starting", "started": store.now(), "task": arn})
 
 
+def _heal_run(a: dict) -> dict:
+    """If the account says a run is going but its task has stopped (killed, crashed, or out of memory before
+    it could report), record that, so the app doesn't show "Archiving…" forever and Archive now works again."""
+    run = a.get("last_run") or {}
+    if run.get("state") not in ("starting", "running") or not run.get("task"):
+        return a
+    if store.now() - int(run.get("updated") or run.get("started") or 0) < 300:
+        return a  # heard from it recently
+    try:
+        r = client("ecs").describe_tasks(cluster=jobs.CLUSTER, tasks=[run["task"]])
+    except ClientError as e:
+        print(json.dumps({"level": "warn", "msg": "describe_tasks failed", "error": str(e)}))
+        return a
+    tasks = r.get("tasks") or []
+    if tasks and tasks[0].get("lastStatus") != "STOPPED":
+        return a
+    reason = (tasks[0].get("stoppedReason") if tasks else "") or "the task is no longer running"
+    healed = {**run, "state": "failed", "finished": store.now(), "message": f"The run stopped unexpectedly ({reason}). "
+              "Everything archived so far is kept; the next run carries on."}
+    store.update_account(a["household"], a["id"], last_run=healed)
+    return {**a, "last_run": healed}
+
+
 def accounts_list(ctx):
-    accounts = sorted(store.list_accounts(ctx["household"]), key=lambda a: a.get("created", 0))
+    accounts = sorted((_heal_run(a) for a in store.list_accounts(ctx["household"])), key=lambda a: a.get("created", 0))
     return {"accounts": [_account_summary(a, True) for a in accounts]}
 
 
@@ -489,7 +554,7 @@ def account_create(ctx):
 
 
 def account_update(ctx, aid):
-    _own_account(ctx, aid)
+    a = _own_account(ctx, aid)
     b, fields = ctx["body"], {}
     if "name" in b:
         name = str(b["name"]).strip()[:40]
@@ -503,6 +568,8 @@ def account_update(ctx, aid):
         fields["keep_days"] = days
     if "delete_from_icloud" in b:
         fields["delete_from_icloud"] = bool(b["delete_from_icloud"])
+        if fields["delete_from_icloud"] and not a.get("delete_from_icloud"):
+            fields["delete_enabled_at"] = store.now()
     if "paused" in b:
         fields["paused"] = bool(b["paused"])
     if "show_recent" in b:
@@ -546,7 +613,7 @@ def account_code(ctx, aid):
 
 
 def account_run(ctx, aid):
-    a = _own_account(ctx, aid)
+    a = _heal_run(_own_account(ctx, aid))
     if a.get("status") != "linked":
         raise HttpError(409, "Connect this iCloud account first")
     if (a.get("last_run") or {}).get("state") in ("starting", "running"):
@@ -792,6 +859,9 @@ def album_delete(ctx, album_id):
         for r in rows:
             bw.delete_item(Key={"pk": r["pk"], "sk": r["sk"]})
     table().delete_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"})
+    for sh in store.query_all(KeyConditionExpression=Key("pk").eq(f"HH#{ctx['household']}") & Key("sk").begins_with(f"SHARE#{album_id}#")):
+        table().delete_item(Key={"pk": sh["pk"], "sk": sh["sk"]})  # its share links stop working
+        table().delete_item(Key={"pk": f"SHARE#{sh['token']}", "sk": "META"})
     return {"ok": True, "message": "Album deleted. The photos themselves are kept."}
 
 
@@ -813,6 +883,225 @@ def album_remove_item(ctx, album_id, item_id):
     table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"}, UpdateExpression=sets,
                         ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":m": -1, ":t": store.now()})
     return {"ok": True}
+
+
+# ---------- several photos at once ----------
+MAX_BATCH = 500
+
+
+def _ids(ctx) -> list[str]:
+    ids = [i for i in (ctx["body"].get("item_ids") or []) if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{20}", i)]
+    if not ids:
+        raise HttpError(400, "Choose some photos first")
+    return list(dict.fromkeys(ids))[:MAX_BATCH]
+
+
+def _own_items(ctx, ids: list[str]) -> list[dict]:
+    items = store.batch_get_items(ids)
+    return [items[i] for i in ids if i in items and items[i].get("household") == ctx["household"]]
+
+
+def favorites_bulk(ctx):
+    fav = bool(ctx["body"].get("fav", True))
+    items = _own_items(ctx, _ids(ctx))
+    with table().batch_writer() as w:
+        for it in items:
+            key = {"pk": _fav_pk(ctx), "sk": f"ITEM#{it['id']}"}
+            if fav:
+                w.put_item(Item={**key, "item_id": it["id"], "taken_at": it["taken_at"], "added": store.now()})
+            else:
+                w.delete_item(Key=key)
+    return {"ok": True, "count": len(items), "fav": fav}
+
+
+def album_remove_items(ctx, album_id):
+    a = _own_album(ctx, album_id)
+    removed = 0
+    for item_id in _ids(ctx):
+        try:
+            table().delete_item(Key={"pk": f"ALBUM#{album_id}", "sk": f"ITEM#{item_id}"}, ConditionExpression="attribute_exists(pk)")
+            removed += 1
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+    if removed:
+        drop_cover = a.get("cover_item") in ctx["body"]["item_ids"]
+        table().update_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"ALBUM#{album_id}"},
+                            UpdateExpression="ADD #c :m SET updated = :t" + (" REMOVE cover_item" if drop_cover else ""),
+                            ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":m": -removed, ":t": store.now()})
+    return {"ok": True, "removed": removed}
+
+
+def _download_name(it: dict, ext: str) -> str:
+    base = it.get("primary", "").rsplit("/", 1)[-1].rsplit(".", 1)[0] or it["id"]
+    return f"{it['taken_at'][:10]} {re.sub(r'[^A-Za-z0-9_. -]', '_', base)}{ext}"
+
+
+def items_download(ctx):
+    """Signed links to the full-size previews (photos) and playable copies (videos), named by date."""
+    files = []
+    for it in _own_items(ctx, _ids(ctx)):
+        if it.get("video") and it["type"] == "video":
+            files.append({"id": it["id"], "name": _download_name(it, ".mp4"), "url": _url(it["video"])})
+        else:
+            files.append({"id": it["id"], "name": _download_name(it, ".jpg"), "url": _url(it["preview"])})
+    return {"files": files}
+
+
+def items_restore(ctx):
+    started = 0
+    for it in _own_items(ctx, _ids(ctx))[:100]:
+        for f in it.get("files", []):
+            try:
+                client("s3").restore_object(Bucket=store.ARCHIVE_BUCKET, Key=f["key"], RestoreRequest={
+                    "Days": 7, "GlacierJobParameters": {"Tier": "Standard"}})
+                started += 1
+            except ClientError as e:
+                # already restoring/restored, not in deep storage, or a recent photo not archived yet
+                if e.response["Error"]["Code"] not in ("RestoreAlreadyInProgress", "InvalidObjectState", "NoSuchKey", "404"):
+                    raise
+    return {"started": started, "message": "Getting the originals back. They're usually ready within 12 hours "
+                                           "(open a photo to download it) and stay downloadable for 7 days."}
+
+
+# ---------- share an album with a link (no account needed) ----------
+SHARE_DAYS = (1, 7, 30, 90)
+
+
+def _share_out(r: dict) -> dict:
+    return {"token": r["token"], "expires": r["expires"], "created": r.get("created"), "created_by": r.get("created_by"),
+            "views": r.get("views", 0)}
+
+
+def _album_shares(hid: str, album_id: str) -> list[dict]:
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"HH#{hid}") & Key("sk").begins_with(f"SHARE#{album_id}#"))
+    return [r for r in rows if r.get("expires", 0) > store.now()]
+
+
+def album_shares(ctx, album_id):
+    _own_album(ctx, album_id)
+    return {"shares": [_share_out(r) for r in sorted(_album_shares(ctx["household"], album_id), key=lambda r: -r.get("created", 0))]}
+
+
+def album_share_create(ctx, album_id):
+    _own_album(ctx, album_id)
+    days = int(ctx["body"].get("days") or 30)
+    if days not in SHARE_DAYS:
+        raise HttpError(400, "Choose how long the link works")
+    if len(_album_shares(ctx["household"], album_id)) >= 20:
+        raise HttpError(409, "This album has too many links. Turn some off first.")
+    token = secrets.token_urlsafe(24)
+    now = store.now()
+    row = {"token": token, "album": album_id, "household": ctx["household"], "created": now, "created_by": ctx["email"],
+           "expires": now + days * 86400, "ttl": now + days * 86400 + 86400}
+    # one row to look the link up, one under the household to list/turn off links
+    table().put_item(Item={"pk": f"SHARE#{token}", "sk": "META", **row})
+    table().put_item(Item={"pk": f"HH#{ctx['household']}", "sk": f"SHARE#{album_id}#{token}", **row})
+    return _share_out(row)
+
+
+def album_share_delete(ctx, album_id, token):
+    _own_album(ctx, album_id)
+    table().delete_item(Key={"pk": f"HH#{ctx['household']}", "sk": f"SHARE#{album_id}#{token}"})
+    table().delete_item(Key={"pk": f"SHARE#{token}", "sk": "META"})
+    return {"ok": True}
+
+
+def public_share(event, token: str) -> dict:
+    """GET /api/public/shares/<token>: the shared album for anyone with the link. Only pictures and dates:
+    no people's names, places, cameras or family details."""
+    share = store.get(f"SHARE#{token}") if re.fullmatch(r"[A-Za-z0-9_-]{20,64}", token) else None
+    if not share or share.get("expires", 0) <= store.now():
+        return _json(404, {"error": "This link has expired or been turned off."})
+    a = store.get(f"HH#{share['household']}", f"ALBUM#{share['album']}")
+    if not a:
+        return _json(404, {"error": "This album no longer exists."})
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"ALBUM#{share['album']}"))
+    rows.sort(key=lambda r: (r.get("taken_at", ""), r["item_id"]), reverse=True)
+    before = ((event.get("queryStringParameters") or {}).get("before") or "")
+    if before:
+        rows = [r for r in rows if (r.get("taken_at", ""), r["item_id"]) < tuple(before.split("|", 1) + [""])[:2]]
+    page = rows[:PAGE * 2]
+    items = store.batch_get_items([r["item_id"] for r in page])
+    out = []
+    for r in page:
+        it = items.get(r["item_id"])
+        if not it or it.get("household") != share["household"]:
+            continue
+        out.append({"id": it["id"], "type": it["type"], "taken_at": it["taken_at"], "duration": it.get("duration"),
+                    "w": it.get("width"), "h": it.get("height"), "focus": _focus(it), "thumb_url": _url(it["thumb"]),
+                    "preview_url": _url(it["preview"]), "video_url": _url(it["video"]) if it.get("video") else None})
+    if not before:  # count opens (not scrolling) on both copies of the link
+        for key in ({"pk": f"SHARE#{token}", "sk": "META"}, {"pk": f"HH#{share['household']}", "sk": f"SHARE#{share['album']}#{token}"}):
+            table().update_item(Key=key, UpdateExpression="ADD #v :one", ConditionExpression="attribute_exists(pk)",
+                                ExpressionAttributeNames={"#v": "views"}, ExpressionAttributeValues={":one": 1})
+    nxt = f"{page[-1].get('taken_at', '')}|{page[-1]['item_id']}" if len(rows) > len(page) else None
+    hh = store.get_household(share["household"]) or {}
+    r = _json(200, {"album": {"name": a["name"], "count": a.get("count", 0)}, "from": hh.get("name", ""),
+                    "expires": share["expires"], "items": out, "next": nxt})
+    r["headers"]["x-robots-tag"] = "noindex, nofollow"
+    return r
+
+
+# ---------- storage & savings ----------
+PRICE_STANDARD_GB = float(os.environ.get("PRICE_STANDARD_GB", "0.025"))  # S3 Standard, US$/GB-month (Sydney)
+PRICE_ARCHIVE_GB = float(os.environ.get("PRICE_ARCHIVE_GB", "0.002"))    # Glacier Deep Archive, US$/GB-month (Sydney)
+GB = 1024 ** 3
+
+
+def storage(ctx):
+    accounts = sorted(store.list_accounts(ctx["household"]), key=lambda a: a.get("created", 0))
+    out, totals = [], {"originals_bytes": 0, "originals_files": 0, "previews_bytes": 0, "freed_bytes": 0}
+    for a in accounts:
+        st = a.get("storage") or {}
+        last_ok = (a.get("last_run") or {}).get("finished") if (a.get("last_run") or {}).get("state") == "ok" else None
+        freeing = bool(a.get("delete_from_icloud"))
+        # Everything archived is older than "Keep in iCloud", so once a run has finished with
+        # "Free up iCloud space" on, all of it has left iCloud.
+        freed = st.get("originals_bytes", 0) if freeing and last_ok and last_ok >= int(a.get("delete_enabled_at") or 0) else 0
+        if (a.get("ledger") or {}).get("freed_bytes") is not None:  # exact, from the archive ledger
+            freed = int(a["ledger"]["freed_bytes"])
+        row = {"id": a["id"], "name": a["name"], "freeing": freeing, "freed_bytes": freed, "updated": st.get("updated"),
+               **{k: st.get(k, 0) for k in ("originals_bytes", "originals_files", "previews_bytes", "videos_bytes")}}
+        out.append(row)
+        totals["originals_bytes"] += row["originals_bytes"]
+        totals["originals_files"] += row["originals_files"]
+        totals["previews_bytes"] += row["previews_bytes"] + row["videos_bytes"]
+        totals["freed_bytes"] += freed
+    cost = totals["originals_bytes"] / GB * PRICE_ARCHIVE_GB + totals["previews_bytes"] / GB * PRICE_STANDARD_GB
+    return {"accounts": out, "totals": totals, "monthly_storage_usd": round(cost, 2),
+            "prices": {"archive_gb": PRICE_ARCHIVE_GB, "standard_gb": PRICE_STANDARD_GB},
+            "updated": min((r["updated"] for r in out if r["updated"]), default=None)}
+
+
+def storage_refresh(ctx):
+    client("lambda").invoke(FunctionName=ctx["fn"], InvocationType="Event",
+                            Payload=json.dumps({"job": "storage_stats", "household": ctx["household"]}).encode())
+    return {"ok": True, "message": "Counting your archive. This takes up to a minute."}
+
+
+def storage_stats(household: str | None = None) -> dict:
+    """Size up each account's archive in S3 (listing is free-ish: ~US$0.005 per 1,000 files)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def size(prefix: str) -> tuple[int, int]:
+        n = total = 0
+        for page in client("s3").get_paginator("list_objects_v2").paginate(Bucket=store.ARCHIVE_BUCKET, Prefix=prefix):
+            for o in page.get("Contents", []):
+                n, total = n + 1, total + o["Size"]
+        return n, total
+
+    accounts = [a for a in store.all_accounts() if not household or a["household"] == household]
+    jobs_ = {(a["household"], a["id"], kind): f"households/{a['household']}/{a['id']}/{kind}/"
+             for a in accounts for kind in ("photos", "previews", "thumbs", "videos")}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        sizes = dict(zip(jobs_, pool.map(size, jobs_.values()), strict=True))
+    for a in accounts:
+        k = {kind: sizes[(a["household"], a["id"], kind)] for kind in ("photos", "previews", "thumbs", "videos")}
+        stats = {"originals_files": k["photos"][0], "originals_bytes": k["photos"][1],
+                 "previews_bytes": k["previews"][1] + k["thumbs"][1], "videos_bytes": k["videos"][1], "updated": store.now()}
+        store.update_account(a["household"], a["id"], storage=stats)
+    return {"accounts": len(accounts)}
 
 
 # ---------- map ----------
@@ -871,18 +1160,34 @@ def run_job(event):
         return jobs.dispatch(event)
     elif event["job"] == "check_sessions":
         return jobs.check_sessions(event)
+    elif event["job"] == "storage_stats":
+        return storage_stats(event.get("household"))
+    elif event["job"] == "daily":
+        return {"sessions": jobs.check_sessions(event), "storage": storage_stats()}
     elif event["job"] == "backfill":
         return backfill()
     return {"ok": True}
 
 
 def backfill() -> dict:
-    """Bring items indexed by an older version up to date (map index fields)."""
+    """Bring items indexed by an older version up to date: map index fields, and the per-month counts
+    behind the timeline's year rail (recounted from scratch, so it also repairs any drift)."""
     from indexer import geo_fields
 
     updated = 0
     for acc in store.all_accounts():
         rows = store.query_all(IndexName="gsi1", KeyConditionExpression=Key("gsi1pk").eq(f"TL#{acc['household']}#{acc['id']}"))
+        months: dict[str, int] = {}
+        for it in rows:
+            months[it["taken_at"][:7]] = months.get(it["taken_at"][:7], 0) + 1
+        pk = f"MONTHS#{acc['household']}"
+        old = store.query_all(KeyConditionExpression=Key("pk").eq(pk) & Key("sk").begins_with(f"{acc['id']}#"))
+        with table().batch_writer() as w:
+            for r in old:
+                if r["sk"].rpartition("#")[2] not in months:
+                    w.delete_item(Key={"pk": pk, "sk": r["sk"]})
+            for m, n in months.items():
+                w.put_item(Item={"pk": pk, "sk": f"{acc['id']}#{m}", "count": n})
         for it in rows:
             geo = geo_fields(it) if it.get("gps") and "gsi3pk" not in it else {}
             if geo:
@@ -932,6 +1237,7 @@ ROUTES = [  # method, path, handler, admin only
     ("GET", r"/api/me", me, False),
     ("PATCH", r"/api/household", household_update, True),
     ("GET", r"/api/timeline", timeline, False),
+    ("GET", r"/api/timeline/months", timeline_months, False),
     ("GET", r"/api/search", search, False),
     ("GET", r"/api/items", items_batch, False),
     ("GET", r"/api/items/([0-9a-f]{20})", item_detail, False),
@@ -948,6 +1254,15 @@ ROUTES = [  # method, path, handler, admin only
     ("GET", r"/api/map", map_points, False),
     ("GET", r"/api/memories", memories, False),
     ("POST", r"/api/items/([0-9a-f]{20})/restore", item_restore, False),
+    ("POST", r"/api/items/download", items_download, False),
+    ("POST", r"/api/items/restore", items_restore, False),
+    ("POST", r"/api/favorites", favorites_bulk, False),
+    ("POST", r"/api/albums/([0-9a-f]{12})/items/remove", album_remove_items, False),
+    ("GET", r"/api/albums/([0-9a-f]{12})/shares", album_shares, False),
+    ("POST", r"/api/albums/([0-9a-f]{12})/shares", album_share_create, False),
+    ("DELETE", r"/api/albums/([0-9a-f]{12})/shares/([A-Za-z0-9_-]{20,64})", album_share_delete, False),
+    ("GET", r"/api/storage", storage, True),
+    ("POST", r"/api/storage/refresh", storage_refresh, True),
     ("GET", r"/api/people", people_list, False),
     ("GET", r"/api/people/([0-9a-f]{12})/items", person_items, False),
     ("PATCH", r"/api/people/([0-9a-f]{12})", person_update, False),
