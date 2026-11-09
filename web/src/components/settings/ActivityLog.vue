@@ -2,7 +2,7 @@
 // Live view of what the archiver is doing for one account (its run log, made readable).
 // Refreshes every 5 seconds while a job is running; sticks to the bottom unless you scroll up.
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { api } from "../lib/api.js";
+import { api } from "@/lib/api.js";
 
 const props = defineProps({ accountId: { type: String, required: true } });
 const lines = ref(null); // null = loading

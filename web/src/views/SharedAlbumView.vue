@@ -2,41 +2,33 @@
 // A shared album, opened from a link (no sign-in). Only the album's photos and dates are shown.
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import PhotoGrid from "../components/PhotoGrid.vue";
-import SimpleViewer from "../components/SimpleViewer.vue";
-import { api } from "../lib/api.js";
-import { downloadFiles } from "../lib/download.js";
-import { plural } from "../lib/format.js";
+import PhotoGrid from "@/components/photos/PhotoGrid.vue";
+import SimpleViewer from "@/components/photos/SimpleViewer.vue";
+import { usePagedItems } from "@/composables/usePagedItems.js";
+import { api } from "@/lib/api.js";
+import { downloadFiles } from "@/lib/download.js";
+import { plural } from "@/lib/format.js";
 
 const route = useRoute();
-const items = ref([]);
 const album = ref(null);
 const from = ref("");
 const expires = ref(null);
-const next = ref(null);
-const loading = ref(false);
 const error = ref("");
 const open = ref(-1);
 const saving = ref("");
 
-async function load(reset = true) {
-  if (loading.value) return;
-  loading.value = true;
-  try {
-    const d = await api.publicShare(route.params.token, reset ? undefined : next.value);
+const { items, next, loading, hasMore, load, more } = usePagedItems((cursor) => api.publicShare(route.params.token, cursor), {
+  onPage: (d) => {
     album.value = d.album;
     from.value = d.from;
     expires.value = d.expires;
-    items.value = reset ? d.items : [...items.value, ...d.items];
-    next.value = d.next;
     document.title = `${d.album.name} · Keepsake`;
-  } catch (err) {
+  },
+  onError: (err) => {
     error.value = err.status === 404 ? err.message : "Couldn't open this album. Check your connection and try again.";
-  } finally {
-    loading.value = false;
-  }
-}
-onMounted(() => load(true));
+  },
+});
+onMounted(() => load());
 
 const until = computed(() => expires.value && new Date(expires.value * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" }));
 
@@ -46,7 +38,7 @@ const fileFor = (it) => {
 };
 
 async function downloadAll() {
-  for (let guard = 0; next.value && !error.value && guard < 100; guard++) await load(false); // the whole album
+  for (let guard = 0; next.value && !error.value && guard < 100; guard++) await more(); // the whole album
   saving.value = "Preparing…";
   try {
     await downloadFiles(items.value.map(fileFor), `${album.value.name}.zip`, (d, t) => { saving.value = `Downloading ${d} of ${t}…`; });
@@ -77,7 +69,7 @@ async function downloadAll() {
         </div>
         <button class="btn small" :disabled="Boolean(saving) || !items.length" @click="downloadAll">{{ saving || "Download all" }}</button>
       </div>
-      <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" :selectable="false" @open="open = $event" @more="load(false)" />
+      <PhotoGrid :items="items" :loading="loading" :has-more="hasMore" :selectable="false" @open="open = $event" @more="more" />
     </template>
     <p v-else class="muted empty">Opening album…</p>
     <SimpleViewer v-if="open >= 0" :items="items" :index="open" :file-for="fileFor" @close="open = -1" @go="open = $event" />

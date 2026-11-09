@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { useRoute } from "vue-router";
-import { signIn, signInErrors } from "../lib/auth.js";
+import { signIn, signInErrors } from "@/lib/auth.js";
 
 const route = useRoute();
 const next = (route.query.next || "/").toString();

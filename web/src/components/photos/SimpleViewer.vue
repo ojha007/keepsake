@@ -1,8 +1,8 @@
 <script setup>
 // Full-screen viewer for a shared album: photo or video, previous/next (buttons, arrow keys, swipe), download.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { downloadFiles } from "../lib/download.js";
-import { formatLongDate, formatTime } from "../lib/format.js";
+import { downloadFiles } from "@/lib/download.js";
+import { formatLongDate, formatTime } from "@/lib/format.js";
 
 const props = defineProps({
   items: { type: Array, required: true },

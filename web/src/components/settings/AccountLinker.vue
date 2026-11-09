@@ -3,8 +3,8 @@
 //   1. Apple ID + password  ->  2. Keepsake starts a secure job that signs in to Apple
 //   3. Apple sends a 6-digit code to your devices; type it here  ->  4. Connected
 import { computed, onBeforeUnmount, ref } from "vue";
-import { api } from "../lib/api.js";
-import { refreshSession, toast, toastError } from "../lib/session.js";
+import { api } from "@/lib/api.js";
+import { refreshSession, toast, toastError } from "@/lib/session.js";
 
 const props = defineProps({
   account: { type: Object, default: null }, // set when reconnecting

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { mockApi } from "./dev/mock-api.js";
@@ -19,6 +20,7 @@ function addSession(proxy) {
 
 export default defineConfig({
   plugins: [vue(), ...(process.env.KEEPSAKE_MOCK ? [mockApi()] : [])],
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } }, // import "@/lib/api.js"
   build: { target: "es2022", sourcemap: false },
   server: {
     port: 5173,

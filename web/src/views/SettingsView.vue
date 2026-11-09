@@ -1,15 +1,15 @@
 <script setup>
 // Settings: your account; for admins, the family name, iCloud accounts and who can sign in.
 import { onBeforeUnmount, ref, watch } from "vue";
-import AccountCard from "../components/AccountCard.vue";
-import AccountLinker from "../components/AccountLinker.vue";
-import InstallCard from "../components/InstallCard.vue";
-import ModalDialog from "../components/ModalDialog.vue";
-import StorageCard from "../components/StorageCard.vue";
-import { api } from "../lib/api.js";
-import { signOut } from "../lib/auth.js";
-import { refreshSession, session, toast, toastError } from "../lib/session.js";
-import { timeAgo } from "../lib/time.js";
+import AccountCard from "@/components/settings/AccountCard.vue";
+import AccountLinker from "@/components/settings/AccountLinker.vue";
+import InstallCard from "@/components/settings/InstallCard.vue";
+import ModalDialog from "@/components/ui/ModalDialog.vue";
+import StorageCard from "@/components/settings/StorageCard.vue";
+import { api } from "@/lib/api.js";
+import { signOut } from "@/lib/auth.js";
+import { refreshSession, session, toast, toastError } from "@/lib/session.js";
+import { timeAgo } from "@/lib/time.js";
 
 const accounts = ref([]);
 const members = ref([]);

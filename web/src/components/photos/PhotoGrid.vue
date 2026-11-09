@@ -3,10 +3,11 @@
 // Selecting several photos: tap "Select" (or long-press a photo on a phone, or the tick on a computer),
 // then use the bar at the bottom. Shift-click selects a range. Esc cancels.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import SelectionBar from "./SelectionBar.vue";
-import { formatDate, formatDuration, formatLongDate, formatTime, groupByMonth } from "../lib/format.js";
-import { accountName } from "../lib/session.js";
-import { cropPosition, gridLayout, ratio } from "../lib/layout.js";
+import SelectionBar from "@/components/photos/SelectionBar.vue";
+import Icon from "@/components/ui/Icon.vue";
+import { formatDate, formatDuration, formatLongDate, formatTime, groupByMonth } from "@/lib/format.js";
+import { accountName } from "@/lib/session.js";
+import { cropPosition, gridLayout, ratio } from "@/lib/layout.js";
 
 const props = defineProps({
   items: { type: Array, required: true },
@@ -119,17 +120,13 @@ function onRemoved(ids) {
   <div v-if="items.length" class="tools">
     <div class="seg" role="group" aria-label="Layout">
       <button type="button" :aria-pressed="gridLayout === 'whole'" title="Whole photos" @click="gridLayout = 'whole'">
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="9" height="6" rx="1" /><rect x="12" y="3" width="6" height="6" rx="1" />
-          <rect x="2" y="11" width="5" height="6" rx="1" /><rect x="8" y="11" width="10" height="6" rx="1" /></svg>
+        <Icon name="layout-whole" :size="16" />
         <span>Whole</span></button>
       <button type="button" :aria-pressed="gridLayout === 'squares'" title="Squares" @click="gridLayout = 'squares'">
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="2" y="2" width="7" height="7" rx="1" /><rect x="11" y="2" width="7" height="7" rx="1" />
-          <rect x="2" y="11" width="7" height="7" rx="1" /><rect x="11" y="11" width="7" height="7" rx="1" /></svg>
+        <Icon name="layout-squares" :size="16" />
         <span>Squares</span></button>
       <button type="button" :aria-pressed="gridLayout === 'list'" title="List" @click="gridLayout = 'list'">
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="5" height="4" rx="1" /><rect x="9" y="4" width="9" height="2" rx="1" />
-          <rect x="2" y="8.5" width="5" height="4" rx="1" /><rect x="9" y="9.5" width="9" height="2" rx="1" /><rect x="2" y="14" width="5" height="4" rx="1" />
-          <rect x="9" y="15" width="9" height="2" rx="1" /></svg>
+        <Icon name="layout-list" :size="16" />
         <span>List</span></button>
     </div>
     <template v-if="selectable">
@@ -164,8 +161,7 @@ function onRemoved(ids) {
           </template>
         </button>
         <button v-if="selectable" class="check" type="button" tabindex="-1" aria-hidden="true" @click.stop="toggle(index, $event)">
-          <svg viewBox="0 0 24 24" width="14" height="14"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="3"
-            stroke-linecap="round" stroke-linejoin="round" /></svg>
+          <Icon name="check" :size="14" />
         </button>
       </div>
       <span v-if="gridLayout === 'whole'" class="filler" aria-hidden="true"></span>

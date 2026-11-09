@@ -1,7 +1,7 @@
 // App-wide state: who is signed in, their household and iCloud accounts, and toasts.
 import { reactive } from "vue";
-import { api } from "./api.js";
-import { storage } from "./storage.js";
+import { api } from "@/lib/api.js";
+import { storage } from "@/lib/storage.js";
 
 export const session = reactive({
   ready: false,

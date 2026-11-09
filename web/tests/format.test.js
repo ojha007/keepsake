@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatDuration, groupByMonth, plural } from "../src/lib/format.js";
+import { formatBytes, formatDuration, groupByMonth, plural } from "@/lib/format.js";
 
 describe("format", () => {
   it("formats durations and sizes", () => {

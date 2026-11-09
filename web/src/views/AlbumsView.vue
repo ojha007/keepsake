@@ -3,11 +3,11 @@
 // Below them, Media types (like Apple's Photos): Videos, Selfies, Live Photos, Panoramas, ... sorted automatically.
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import CollectionIcon from "../components/CollectionIcon.vue";
-import { cropPosition } from "../lib/layout.js";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { session, toastError } from "../lib/session.js";
+import Icon from "@/components/ui/Icon.vue";
+import { cropPosition } from "@/lib/layout.js";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { session, toastError } from "@/lib/session.js";
 
 const router = useRouter();
 const albums = ref(null);
@@ -75,7 +75,7 @@ async function create() {
               <img v-if="c.cover_url" :src="c.cover_url" alt="" loading="lazy"
                 :style="{ objectPosition: cropPosition(c, 1) }" @load="$event.target.classList.add('in')" />
             </span>
-            <CollectionIcon :id="c.id" class="ticon" />
+            <Icon :name="`media-${c.id}`" :size="22" class="ticon" />
             <span class="tname">{{ c.name }}</span>
             <span class="tcount muted">{{ c.count.toLocaleString() }}</span>
           </RouterLink>
@@ -88,12 +88,12 @@ async function create() {
       <h2 id="util-h" class="sub">Utilities</h2>
       <div class="type-list">
         <RouterLink to="/hidden" class="type util">
-          <svg class="uicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3 4M6.6 6.6C4.2 8 2.6 10.3 2 12c1 2.5 5 7 10 7a9.8 9.8 0 0 0 4.4-1M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+          <Icon name="hide" :size="24" class="uicon" />
           <span class="tname">Hidden</span>
           <span class="tcount muted">{{ places ? places.hidden.toLocaleString() : "" }}</span>
         </RouterLink>
         <RouterLink v-if="session.admin" to="/deleted" class="type util">
-          <svg class="uicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>
+          <Icon name="trash" :size="24" class="uicon" />
           <span class="tname">Recently Deleted</span>
           <span class="tcount muted">{{ places ? places.deleted.toLocaleString() : "" }}</span>
         </RouterLink>
@@ -129,7 +129,7 @@ async function create() {
 .tcount { font-size: 13px; font-variant-numeric: tabular-nums; }
 .type.ghost { height: 62px; }
 .type.util { grid-template-columns: 44px 1fr auto; min-height: 62px; }
-.uicon { width: 44px; height: 24px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.uicon { justify-self: center; color: var(--accent); }
 .type.ghost .tcover { animation: shimmer 1.4s ease-in-out infinite; }
 @keyframes shimmer { 50% { opacity: 0.5; } }
 @media (max-width: 520px) { .type-list { grid-template-columns: 1fr; gap: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }

@@ -3,26 +3,22 @@
 // so Back works and a search can be shared within the family.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import MemberFilter from "../components/MemberFilter.vue";
-import MemoriesStrip from "../components/MemoriesStrip.vue";
-import PhotoGrid from "../components/PhotoGrid.vue";
-import PhotoViewer from "../components/PhotoViewer.vue";
-import SearchBar from "../components/SearchBar.vue";
-import TimelineRail from "../components/TimelineRail.vue";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { session, setAccountFilter, toast, toastError } from "../lib/session.js";
-import { useViewer } from "../lib/viewer.js";
+import MemberFilter from "@/components/ui/MemberFilter.vue";
+import MemoriesStrip from "@/components/photos/MemoriesStrip.vue";
+import PhotoGrid from "@/components/photos/PhotoGrid.vue";
+import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
+import SearchBar from "@/components/ui/SearchBar.vue";
+import TimelineRail from "@/components/photos/TimelineRail.vue";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { session, setAccountFilter, toast, toastError } from "@/lib/session.js";
+import { usePagedItems } from "@/composables/usePagedItems.js";
+import { useViewer } from "@/composables/useViewer.js";
 
 const route = useRoute();
 const router = useRouter();
 
-const items = ref([]);
-const next = ref(null);
-const loading = ref(false);
 const parsed = ref(null);
-const loaded = ref(false);
-let requestId = 0;
 // year rail + jumping around the timeline
 const months = ref([]); // [["2024-04", 312], ...] newest first
 const current = ref(""); // month at the top of the screen
@@ -38,30 +34,12 @@ const WEEK = 7 * 86400;
 const expiring = computed(() => session.accounts.filter((a) => a.status === "linked" && a.session_expires
   && a.session_expires - Date.now() / 1000 < WEEK));
 const daysLeft = (a) => Math.max(0, Math.round((a.session_expires - Date.now() / 1000) / 86400));
+// the timeline (from `jumpBefore` after jumping to a year), or search results
+const { items, loading, loaded, hasMore, load, more } = usePagedItems(
+  (cursor) => (query.value ? api.search({ q: query.value, account: account.value })
+    : api.timeline({ account: account.value, before: cursor ?? jumpBefore })),
+  { onPage: (data) => { parsed.value = data.parsed || null; if (data.note) toast(data.note); } });
 const viewer = useViewer(items);
-
-async function load(reset) {
-  if (loading.value && !reset) return;
-  const id = ++requestId;
-  loading.value = true;
-  try {
-    const data = query.value
-      ? await api.search({ q: query.value, account: account.value })
-      : await api.timeline({ account: account.value, before: reset ? jumpBefore : next.value });
-    if (id !== requestId) return;
-    items.value = reset ? data.items : [...items.value, ...data.items];
-    next.value = data.next || null;
-    parsed.value = data.parsed || null;
-    if (data.note) toast(data.note);
-  } catch (err) {
-    toastError(err);
-  } finally {
-    if (id === requestId) {
-      loading.value = false;
-      loaded.value = true;
-    }
-  }
-}
 
 async function loadMonths() {
   try {
@@ -75,7 +53,7 @@ watch([query, account], () => {
   jumpBefore = undefined;
   jumpedTo.value = "";
   hasNewer.value = false;
-  load(true);
+  load();
   if (!query.value) loadMonths();
 }, { immediate: true });
 
@@ -97,7 +75,7 @@ async function jump(month) {
   jumpBefore = month === newest ? undefined : nextMonth(month);
   jumpedTo.value = jumpBefore ? month : "";
   hasNewer.value = Boolean(jumpBefore);
-  await load(true);
+  await load();
   await nextTick();
   scrollToMonth(items.value[0]?.taken_at.slice(0, 7));
 }
@@ -106,7 +84,7 @@ function backToNewest() {
   jumpBefore = undefined;
   jumpedTo.value = "";
   hasNewer.value = false;
-  load(true);
+  load();
   window.scrollTo({ top: 0 });
 }
 
@@ -190,7 +168,7 @@ const summary = computed(() => {
     <div v-if="hasNewer && !query" class="newer">
       <button class="btn small" :disabled="loadingNewer" @click="loadNewer">{{ loadingNewer ? "Loading…" : "↑ Show newer photos" }}</button>
     </div>
-    <PhotoGrid :items="items" :by-month="!query" :loading="loading" :has-more="Boolean(next)" @open="viewer.open" @more="load(false)" />
+    <PhotoGrid :items="items" :by-month="!query" :loading="loading" :has-more="hasMore" @open="viewer.open" @more="more" />
     <TimelineRail v-if="showRail" :months="months" :current="current" @jump="jump" />
     <button v-if="jumpedTo && !query" class="btn small primary to-newest" @click="backToNewest">↑ Back to newest</button>
 

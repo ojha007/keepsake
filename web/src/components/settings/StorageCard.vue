@@ -1,10 +1,10 @@
 <script setup>
 // Storage & savings: how much iCloud space Keepsake has freed, what's in the archive, and roughly what it costs.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { api } from "../lib/api.js";
-import { formatBytes } from "../lib/format.js";
-import { toast, toastError } from "../lib/session.js";
-import { timeAgo } from "../lib/time.js";
+import { api } from "@/lib/api.js";
+import { formatBytes } from "@/lib/format.js";
+import { toast, toastError } from "@/lib/session.js";
+import { timeAgo } from "@/lib/time.js";
 
 const data = ref(null);
 const refreshing = ref(false);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import TimelineRail from "../src/components/TimelineRail.vue";
+import TimelineRail from "@/components/photos/TimelineRail.vue";
 
 globalThis.ResizeObserver = vi.fn(function () {
   this.observe = vi.fn();

@@ -1,7 +1,7 @@
 // Photos load from /media/ on the app's own domain, unlocked by cookies the API sets with /api/me (valid 6 hours).
 // They're renewed every few hours while the app is open (and when you come back to it); if a photo still fails
 // to load, renew once and try that photo again.
-import { api } from "./api.js";
+import { api } from "@/lib/api.js";
 
 let renewing = null;
 let renewedAt = Date.now();

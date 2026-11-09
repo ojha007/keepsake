@@ -1,4 +1,5 @@
 <script setup>
+import Icon from "@/components/ui/Icon.vue";
 import { ref, watch } from "vue";
 
 const props = defineProps({ modelValue: { type: String, default: "" } });
@@ -19,7 +20,7 @@ function clear() {
 
 <template>
   <form class="search" role="search" @submit.prevent="submit">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.7 4.7-1.4 1.4-4.7-4.7A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z" /></svg>
+    <Icon name="search" :size="20" />
     <input ref="input" v-model="text" type="search" enterkeyhint="search" autocomplete="off"
       placeholder="Try “me and my son at the beach”" aria-label="Search photos" />
     <button v-if="text" type="button" class="icon-btn clear" aria-label="Clear search" @click="clear">×</button>

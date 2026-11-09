@@ -1,13 +1,13 @@
 <script setup>
 // What you can do with several selected photos. Sits at the bottom of the screen while selecting.
 import { computed, ref } from "vue";
-import AlbumPicker from "./AlbumPicker.vue";
-import ModalDialog from "./ModalDialog.vue";
-import { api } from "../lib/api.js";
-import { downloadFiles } from "../lib/download.js";
-import { eraseItems, moveItems } from "../lib/library.js";
-import { plural } from "../lib/format.js";
-import { session, toast, toastError } from "../lib/session.js";
+import AlbumPicker from "@/components/albums/AlbumPicker.vue";
+import ModalDialog from "@/components/ui/ModalDialog.vue";
+import { api } from "@/lib/api.js";
+import { downloadFiles } from "@/lib/download.js";
+import { eraseItems, moveItems } from "@/lib/library.js";
+import { plural } from "@/lib/format.js";
+import { session, toast, toastError } from "@/lib/session.js";
 
 const props = defineProps({
   items: { type: Array, required: true }, // the selected items

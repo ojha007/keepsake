@@ -1,9 +1,9 @@
 <script setup>
 // "On this day": photos taken on today's date in earlier years.
 import { onMounted, ref } from "vue";
-import PhotoViewer from "./PhotoViewer.vue";
-import { api } from "../lib/api.js";
-import { cropPosition } from "../lib/layout.js";
+import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
+import { api } from "@/lib/api.js";
+import { cropPosition } from "@/lib/layout.js";
 
 const groups = ref([]);
 const open = ref(null); // { items, index }

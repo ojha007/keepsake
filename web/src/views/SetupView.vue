@@ -2,9 +2,9 @@
 // First-run setup for a new Keepsake owner: name the family, connect iCloud, invite family.
 import { ref } from "vue";
 import { useRouter } from "vue-router";
-import AccountLinker from "../components/AccountLinker.vue";
-import { api } from "../lib/api.js";
-import { refreshSession, session, toast, toastError } from "../lib/session.js";
+import AccountLinker from "@/components/settings/AccountLinker.vue";
+import { api } from "@/lib/api.js";
+import { refreshSession, session, toast, toastError } from "@/lib/session.js";
 
 const router = useRouter();
 const step = ref(1);

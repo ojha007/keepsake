@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import PhotoGrid from "../src/components/PhotoGrid.vue";
-import { api } from "../src/lib/api.js";
-import { cropPosition, gridLayout, ratio } from "../src/lib/layout.js";
+import PhotoGrid from "@/components/photos/PhotoGrid.vue";
+import { api } from "@/lib/api.js";
+import { cropPosition, gridLayout, ratio } from "@/lib/layout.js";
 
 globalThis.IntersectionObserver = vi.fn(function () {
   this.observe = vi.fn();

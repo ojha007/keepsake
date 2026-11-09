@@ -1,9 +1,9 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import { createKeepsakeRouter } from "./router.js";
-import { onSignedOut } from "./lib/api.js";
-import { watchInstall } from "./lib/install.js";
-import { watchMediaErrors } from "./lib/media.js";
+import { onSignedOut } from "@/lib/api.js";
+import { watchInstall } from "@/lib/install.js";
+import { watchMediaErrors } from "@/lib/media.js";
 import "./styles/main.css";
 
 const router = createKeepsakeRouter();

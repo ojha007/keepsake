@@ -1,10 +1,10 @@
 <script setup>
 // One linked iCloud account in Settings: status, last run, and its archiving options.
 import { computed, ref } from "vue";
-import ActivityLog from "./ActivityLog.vue";
-import { api } from "../lib/api.js";
-import { refreshSession, toast, toastError } from "../lib/session.js";
-import { timeAgo } from "../lib/time.js";
+import ActivityLog from "@/components/settings/ActivityLog.vue";
+import { api } from "@/lib/api.js";
+import { refreshSession, toast, toastError } from "@/lib/session.js";
+import { timeAgo } from "@/lib/time.js";
 
 const props = defineProps({ account: { type: Object, required: true } });
 const emit = defineEmits(["changed", "reconnect"]);

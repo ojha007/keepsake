@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
-import { ensureSession, session } from "./lib/session.js";
-import PhotosView from "./views/PhotosView.vue";
+import { ensureSession, session } from "@/lib/session.js";
+import PhotosView from "@/views/PhotosView.vue";
 
 export function createKeepsakeRouter() {
   const router = createRouter({

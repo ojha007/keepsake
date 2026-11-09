@@ -2,10 +2,10 @@
 // Share an album with a link that works without an account, e.g. for grandparents. Links expire on
 // their own and can be turned off any time. People's names, places and other family photos stay private.
 import { onMounted, ref } from "vue";
-import ModalDialog from "./ModalDialog.vue";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { toast, toastError } from "../lib/session.js";
+import ModalDialog from "@/components/ui/ModalDialog.vue";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { toast, toastError } from "@/lib/session.js";
 
 const props = defineProps({ album: { type: Object, required: true } });
 const emit = defineEmits(["close"]);

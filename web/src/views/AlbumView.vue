@@ -2,45 +2,25 @@
 // One album (or "Your favourites"): its photos, rename, delete.
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import PhotoGrid from "../components/PhotoGrid.vue";
-import PhotoViewer from "../components/PhotoViewer.vue";
-import ShareDialog from "../components/ShareDialog.vue";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { toast, toastError } from "../lib/session.js";
-import { useViewer } from "../lib/viewer.js";
+import PhotoGrid from "@/components/photos/PhotoGrid.vue";
+import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
+import ShareDialog from "@/components/albums/ShareDialog.vue";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { toast, toastError } from "@/lib/session.js";
+import { usePagedItems } from "@/composables/usePagedItems.js";
+import { useViewer } from "@/composables/useViewer.js";
 
 const route = useRoute();
 const router = useRouter();
-const items = ref([]);
 const album = ref(null);
-const next = ref(null);
-const loading = ref(false);
-const viewer = useViewer(items);
 const isFavs = computed(() => route.params.id === "favorites");
 const sharing = ref(false);
-
-async function load(reset = true) {
-  loading.value = true;
-  try {
-    if (isFavs.value) {
-      const d = await api.favorites();
-      album.value = { name: "Your favourites", count: d.items.length };
-      items.value = d.items;
-      next.value = null;
-    } else {
-      const d = await api.album(route.params.id, reset ? undefined : next.value);
-      album.value = d.album;
-      items.value = reset ? d.items : [...items.value, ...d.items];
-      next.value = d.next;
-    }
-  } catch (err) {
-    toastError(err);
-  } finally {
-    loading.value = false;
-  }
-}
-watch(() => route.params.id, (id) => id && load(true), { immediate: true });
+const { items, loading, hasMore, load, more } = usePagedItems(
+  (cursor) => (isFavs.value ? api.favorites() : api.album(route.params.id, cursor)),
+  { onPage: (d) => { album.value = d.album || { name: "Your favourites", count: d.items.length }; } });
+const viewer = useViewer(items);
+watch(() => route.params.id, (id) => id && load(), { immediate: true });
 
 async function rename() {
   const name = window.prompt("Album name", album.value.name);
@@ -93,8 +73,8 @@ function onRemoved(id) {
         <button class="btn small ghost danger" @click="remove">Delete</button>
       </div>
     </div>
-    <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" :album-id="isFavs ? null : route.params.id"
-      @open="viewer.open" @more="load(false)" @removed="onRemovedMany" @unfavourited="isFavs && onRemovedMany($event)" />
+    <PhotoGrid :items="items" :loading="loading" :has-more="hasMore" :album-id="isFavs ? null : route.params.id"
+      @open="viewer.open" @more="more" @removed="onRemovedMany" @unfavourited="isFavs && onRemovedMany($event)" />
     <p v-if="!loading && album && !items.length" class="muted empty">
       {{ isFavs ? "Tap ♡ Favourite on any photo to keep it here." : "Open any photo and tap Add to album to put it here." }}
     </p>

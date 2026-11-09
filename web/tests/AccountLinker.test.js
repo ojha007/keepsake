@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import AccountLinker from "../src/components/AccountLinker.vue";
-import { api } from "../src/lib/api.js";
+import AccountLinker from "@/components/settings/AccountLinker.vue";
+import { api } from "@/lib/api.js";
 
 describe("AccountLinker", () => {
   afterEach(() => vi.restoreAllMocks());

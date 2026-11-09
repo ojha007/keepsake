@@ -47,3 +47,30 @@ There's no local copy of the API or archiver; they need AWS (DynamoDB, S3, SSM) 
 - `make push-archiver`: archiver (used from the next run)
 - `make web`: website only
 - `make deploy`: everything, including infrastructure
+
+## How the web app is laid out
+
+```
+web/src/
+  views/          one per page (Photos, Albums, an album, Hidden/Recently Deleted, People, Map, Settings, ...)
+  components/
+    ui/           shared pieces: Icon, ModalDialog, ToastHost, AppHeader, SearchBar, MemberFilter
+    photos/       PhotoGrid, SelectionBar, TimelineRail, MemoriesStrip, SimpleViewer
+    viewer/       PhotoViewer and its parts: ViewerToolbar, ViewerFilmstrip, ViewerDetails
+    albums/  people/  settings/
+  composables/    reusable behaviour (Vue's useX functions):
+    usePagedItems     a list that loads a page at a time (every photo list uses it)
+    useViewer         opening a photo through the URL (?photo=), so Back closes it
+    useCarousel       the viewer's swipe / slide / zoom / pan gestures
+    useDetailsPanel   details: side panel (remembered) or bottom sheet on phones (starts closed)
+    useDragToClose    drag a bottom sheet down to close it
+    useAutoHide       controls that fade out while you look
+    useKeyboard, useMediaQuery, useScrollLock, usePhotoDetail, usePreload
+  lib/            no Vue: the API client, formatting, layout maths, downloads, hide/delete actions, icons.js
+```
+
+- Import with the `@/` alias (`import Icon from "@/components/ui/Icon.vue"`), not `../../`.
+- Icons: add the drawing to `lib/icons.js` and use `<Icon name="…" />`; no inline `<svg>` in components.
+- A new photo list: `const { items, loading, hasMore, load, more } = usePagedItems((cursor) => api.something(cursor))`,
+  then `<PhotoGrid :items="items" :loading="loading" :has-more="hasMore" @more="more" />`.
+- Composables have unit tests in `web/tests/composables.test.js`.

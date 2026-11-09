@@ -1,8 +1,8 @@
 <script setup>
 import { computed } from "vue";
 import { useRoute } from "vue-router";
-import AppHeader from "./components/AppHeader.vue";
-import ToastHost from "./components/ToastHost.vue";
+import AppHeader from "@/components/ui/AppHeader.vue";
+import ToastHost from "@/components/ui/ToastHost.vue";
 
 const route = useRoute();
 const showHeader = computed(() => route.name && !route.meta.bare);

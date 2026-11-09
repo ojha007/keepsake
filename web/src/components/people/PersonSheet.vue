@@ -1,13 +1,15 @@
 <script setup>
 // Bottom sheet (dialog on desktop) for one person: rename, nicknames, "this is me", hide, merge, their photos.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import FaceAvatar from "./FaceAvatar.vue";
-import PhotoGrid from "./PhotoGrid.vue";
-import PhotoViewer from "./PhotoViewer.vue";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { toast, toastError } from "../lib/session.js";
-import { useViewer } from "../lib/viewer.js";
+import { computed, onMounted, ref } from "vue";
+import { useKeyboard } from "@/composables/useKeyboard.js";
+import FaceAvatar from "@/components/people/FaceAvatar.vue";
+import PhotoGrid from "@/components/photos/PhotoGrid.vue";
+import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { toast, toastError } from "@/lib/session.js";
+import { usePagedItems } from "@/composables/usePagedItems.js";
+import { useViewer } from "@/composables/useViewer.js";
 
 const props = defineProps({ person: { type: Object, required: true }, people: { type: Array, required: true } });
 const emit = defineEmits(["close", "changed"]);
@@ -16,24 +18,9 @@ const name = ref(props.person.name);
 const aliases = ref(props.person.aliases.join(", "));
 const mergeInto = ref("");
 const saving = ref(false);
-const items = ref([]);
-const next = ref(null);
-const loading = ref(false);
+const { items, loading, hasMore, load: loadItems, more } = usePagedItems((cursor) => api.personItems(props.person.id, cursor));
 const viewer = useViewer(items);
 const others = computed(() => props.people.filter((p) => p.name && p.id !== props.person.id));
-
-async function loadItems(reset) {
-  loading.value = true;
-  try {
-    const d = await api.personItems(props.person.id, reset ? undefined : next.value);
-    items.value = reset ? d.items : [...items.value, ...d.items];
-    next.value = d.next;
-  } catch (err) {
-    toastError(err);
-  } finally {
-    loading.value = false;
-  }
-}
 
 async function save(changes, message) {
   saving.value = true;
@@ -63,9 +50,8 @@ async function merge() {
   }
 }
 
-const onKey = (e) => { if (e.key === "Escape" && viewer.index.value < 0) emit("close"); };
-onMounted(() => { loadItems(true); document.addEventListener("keydown", onKey); });
-onBeforeUnmount(() => document.removeEventListener("keydown", onKey));
+useKeyboard({ Escape: () => (viewer.index.value < 0 ? emit("close") : false) });
+onMounted(() => loadItems());
 </script>
 
 <template>
@@ -110,7 +96,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKey));
         </label>
       </div>
 
-      <PhotoGrid :items="items" :loading="loading" :has-more="Boolean(next)" :selectable="false" @open="viewer.open" @more="loadItems(false)" />
+      <PhotoGrid :items="items" :loading="loading" :has-more="hasMore" :selectable="false" @open="viewer.open" @more="more" />
     </section>
     <PhotoViewer v-if="viewer.index.value >= 0" :items="items" :index="viewer.index.value" @close="viewer.close" @go="viewer.go" />
   </div>

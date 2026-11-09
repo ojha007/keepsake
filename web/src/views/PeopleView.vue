@@ -2,11 +2,11 @@
 // People: faces grouped automatically. Name them, add nicknames, mark yourself, merge duplicates.
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import FaceAvatar from "../components/FaceAvatar.vue";
-import PersonSheet from "../components/PersonSheet.vue";
-import { api } from "../lib/api.js";
-import { plural } from "../lib/format.js";
-import { toastError } from "../lib/session.js";
+import FaceAvatar from "@/components/people/FaceAvatar.vue";
+import PersonSheet from "@/components/people/PersonSheet.vue";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { toastError } from "@/lib/session.js";
 
 const route = useRoute();
 const router = useRouter();

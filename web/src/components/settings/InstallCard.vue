@@ -1,7 +1,7 @@
 <script setup>
 // "Install the app": puts Keepsake on the home screen / dock so it opens full-screen like an app.
-import { install, promptInstall } from "../lib/install.js";
-import { toast } from "../lib/session.js";
+import { install, promptInstall } from "@/lib/install.js";
+import { toast } from "@/lib/session.js";
 
 async function add() {
   if (await promptInstall()) toast("Keepsake is on your home screen");

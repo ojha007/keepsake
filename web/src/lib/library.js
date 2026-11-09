@@ -1,8 +1,8 @@
 // Hiding, deleting and recovering photos, shared by the viewer and the selection bar.
 // Each action updates the list on screen straight away and offers Undo.
-import { api } from "./api.js";
-import { plural } from "./format.js";
-import { toast, toastError } from "./session.js";
+import { api } from "@/lib/api.js";
+import { plural } from "@/lib/format.js";
+import { toast, toastError } from "@/lib/session.js";
 
 const newestFirst = (a, b) => (a.taken_at === b.taken_at ? (a.id < b.id ? 1 : -1) : a.taken_at < b.taken_at ? 1 : -1);
 

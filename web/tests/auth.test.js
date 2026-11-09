@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { signIn, signInErrors, signOut } from "../src/lib/auth.js";
+import { signIn, signInErrors, signOut } from "@/lib/auth.js";
 
 describe("auth", () => {
   afterEach(() => vi.restoreAllMocks());

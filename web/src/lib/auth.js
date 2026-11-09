@@ -1,6 +1,6 @@
 // Sign-in is handled by the API (WorkOS AuthKit, server-side). The browser only holds an HttpOnly
 // session cookie it can't read, so these helpers just navigate to the right places.
-import { config } from "./config.js";
+import { config } from "@/lib/config.js";
 
 /** Go to the WorkOS sign-in page; come back to `next` afterwards. */
 export function signIn(next = "/", screen = "sign-in") {

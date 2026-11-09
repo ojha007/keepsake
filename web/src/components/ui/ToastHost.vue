@@ -1,5 +1,5 @@
 <script setup>
-import { dismissToast, toasts } from "../lib/session.js";
+import { dismissToast, toasts } from "@/lib/session.js";
 
 function act(t) {
   dismissToast(t.id);

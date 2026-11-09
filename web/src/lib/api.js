@@ -1,6 +1,6 @@
 // Small client for the Keepsake API. The session cookie is sent automatically (same domain);
 // the X-Keepsake header protects every change against cross-site requests.
-import { config } from "./config.js";
+import { config } from "@/lib/config.js";
 
 export class ApiError extends Error {
   constructor(message, status) {

@@ -1,9 +1,9 @@
 <script setup>
 // "Add to album": pick an existing family album or make a new one.
 import { onMounted, ref } from "vue";
-import ModalDialog from "./ModalDialog.vue";
-import { api } from "../lib/api.js";
-import { toast, toastError } from "../lib/session.js";
+import ModalDialog from "@/components/ui/ModalDialog.vue";
+import { api } from "@/lib/api.js";
+import { toast, toastError } from "@/lib/session.js";
 
 const props = defineProps({ itemIds: { type: Array, required: true } });
 const emit = defineEmits(["close"]);
