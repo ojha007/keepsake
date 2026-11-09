@@ -46,3 +46,30 @@ def test_video_and_plain_photo():
                                  "resOriginalRes": res(900, "https://x/p")})
     p = icloud.to_asset(PhotoAsset(None, pm, rec("A3", "CPLAsset", {"assetDate": 1600000000000})))
     assert p.kind == "photo" and [x.kind for x in p.versions] == ["original"]
+
+
+def test_apple_refusals_become_messages(monkeypatch, tmp_path):
+    import pyicloud
+    from pyicloud import exceptions as x
+
+    class Service:
+        requires_2fa, requires_2sa, is_trusted_session = True, False, False
+        refuse = None
+
+        def __init__(self, *a, **k):
+            if Service.refuse == "login":
+                raise x.PyiCloudFailedLoginException("Invalid email/password combination.")
+
+        def validate_2fa_code(self, code):
+            # what happened to Sadichhaya: the code is fine, but Apple's new terms block the trust step
+            raise x.PyiCloudAcceptTermsException("You must accept the updated terms of service to continue.")
+
+    monkeypatch.setattr(pyicloud, "PyiCloudService", Service)
+    c = icloud.ICloud("s@example.com", "pw", str(tmp_path))
+    with pytest.raises(icloud.AuthFailed, match="updated iCloud's terms"):
+        c.connect(ask_code=lambda: "123456")
+    with pytest.raises(icloud.AuthNeeded):
+        c.connect(ask_code=None)  # a scheduled run can't type a code
+    Service.refuse = "login"
+    with pytest.raises(icloud.AuthFailed, match="didn't accept that Apple ID or password"):
+        c.connect(ask_code=lambda: "123456")

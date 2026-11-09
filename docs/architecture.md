@@ -52,7 +52,7 @@ Archive runs update `last_run` (state, message, files, exit code) on the account
 1. **Session.** Restore the saved iCloud session; if Apple wants a new 2FA code, exit **2** (Reconnect). Record when Apple's trust runs out (`session_expires`); a daily job emails a week before.
 2. **List.** Every asset in the library, with its Apple asset ID, capture date, and each file's exact size: original, edited (`-adjusted`), and a Live Photo's video (`_HEVC.MOV`).
 3. **Ledger and adoption.** Load the ledger. Assets archived before the ledger existed (by icloudpd) are *adopted*: matched to their files in S3 by month folder, name stem and exact byte size, and recorded, so nothing is uploaded twice and item IDs (paths) don't change.
-4. **Archive what's missing,** oldest first, in batches under `BATCH_GB` (40 GB; the disk is 200 GB). For each asset:
+4. **Archive what's missing,** oldest first, in batches under `BATCH_GB` (5 GB, so progress is saved every 10–15 minutes; the disk is 200 GB). For each asset:
    - **Download:** stream each file to disk; the size must match Apple's.
    - **Upload:** to S3 with the configured storage class. S3 checks each transfer's checksum and rejects a corrupt upload; then the size is confirmed (exit **4** otherwise). The SHA-256 is kept in the object's metadata and the ledger.
    - **Previews and analysis:** `make_previews.py` gets the exact file groups from the ledger, then **jina-clip-v1** and **InsightFace** via `analyze.py` (exit **7** if this crashes).

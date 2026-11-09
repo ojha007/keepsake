@@ -76,7 +76,9 @@ class Config:
         self.recent = env.get("PREVIEW_RECENT", "true") == "true"
         self.archive_from = env.get("ARCHIVE_FROM", "")
         self.previews_done = int(env.get("PREVIEWS_DONE") or 0)  # account-level, from the icloudpd days
-        self.batch_bytes = int(float(env.get("BATCH_GB", "40")) * 1e9)
+        # each batch is downloaded, uploaded, previewed and saved to the ledger before the next: small batches
+        # mean a stopped run loses little, at the cost of loading the AI models once per batch (~20 s)
+        self.batch_bytes = int(float(env.get("BATCH_GB", "5")) * 1e9)
         self.work = Path(env.get("WORK_DIR", str(Path.home())))
         self.prefix = f"households/{self.household}/{self.account}"
         now = datetime.now(timezone.utc)
@@ -334,6 +336,7 @@ class Run:
                             log.warning("couldn't download %s (%s): %s", a.filename, a.date, e)
                             self.failed.append(a.id)
                 self.progress(f"{label}: downloading from iCloud ({n} of {len(batch)})")
+                log.info("%s: downloaded %s of %s", label, n, len(batch))
             if len(batch) >= 3 and not ready:  # every download failed: iCloud trouble rather than one odd file
                 raise Fail(EXIT_ICLOUD, f"downloads from iCloud failed in {label} (see the log). Nothing was deleted.")
             if not ready:
@@ -506,6 +509,10 @@ def link(cfg: Config, st, store: Store, cloud_cls) -> int:
         st.set_fields(status="failed", message=str(e))
         log.error("ERROR: %s", e)
         return 1
+    except Exception as e:  # noqa: BLE001 - never leave the account stuck on "Connecting…"
+        log.exception("ERROR: connecting failed")
+        st.set_fields(status="failed", message=f"Couldn't connect to iCloud ({type(e).__name__}). Try again in a few minutes.")
+        return 1
     store.push_session(cookies)
     st.set_fields(status="linked", message="Connected", linked_at=int(time.time()))
     try:
@@ -529,9 +536,11 @@ def archive(cfg: Config, st, store: Store, cloud_cls, ledger_mod) -> int:
         cloud = cloud_cls(cfg.apple_id, st.password(), str(cookies))
         try:
             cloud.connect(ask_code=None)
-        except (AuthNeeded, AuthFailed) as e:
+        except AuthNeeded as e:
             raise Fail(EXIT_RECONNECT, "Apple wants you to sign in again (the saved iCloud session expired). "
                                        "Open Keepsake > iCloud accounts > Reconnect.") from e
+        except AuthFailed as e:  # e.g. new terms to accept, a locked Apple ID: the message says what to do
+            raise Fail(EXIT_RECONNECT, str(e)) from e
         store.push_session(cookies)
         try:
             st.record_session(str(cookies))
@@ -551,7 +560,8 @@ def archive(cfg: Config, st, store: Store, cloud_cls, ledger_mod) -> int:
         st.run_fields(state="failed", finished=int(time.time()), exit_code=e.code,
                       files=run.new_files if run else 0, message=str(e))
         if e.code == EXIT_RECONNECT:
-            st.set_fields(status="needs_reconnect", message="Apple wants you to sign in again. Tap Reconnect.")
+            reason = str(e) if "Reconnect" in str(e) and "session expired" not in str(e) else "Apple wants you to sign in again. Tap Reconnect."
+            st.set_fields(status="needs_reconnect", message=reason)
         return e.code
     except Stopped:
         log.error("ERROR: %s", STOPPED_MESSAGE)

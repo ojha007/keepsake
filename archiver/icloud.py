@@ -116,24 +116,26 @@ class ICloud:
     # ---------- sign in ----------
     def connect(self, ask_code: Callable[[], str | None] | None = None) -> None:
         """Sign in using the saved session if it's still trusted. If Apple wants a 2FA code: with ask_code
-        (connecting from the website) ask for it; without (a scheduled run) raise AuthNeeded."""
+        (connecting from the website) ask for it; without (a scheduled run) raise AuthNeeded.
+        Apple's other reasons to refuse become AuthFailed with a message for the account card."""
         from pyicloud import PyiCloudService
-        from pyicloud.exceptions import PyiCloudFailedLoginException
 
         try:
             self.api = PyiCloudService(self.apple_id, self.password, cookie_directory=self.cookie_dir)
-        except PyiCloudFailedLoginException as e:
-            raise AuthFailed(explain(str(e))) from e
-        if self.api.requires_2fa or self.api.requires_2sa:
-            if ask_code is None:
-                raise AuthNeeded("Apple wants you to sign in again")
-            code = ask_code()
-            if not code:
-                raise AuthFailed("Timed out waiting for the code. Try connecting again.")
-            if not self.api.validate_2fa_code(code):
-                raise AuthFailed("That code didn't work. Try connecting again and use the newest code.")
-            if not self.api.is_trusted_session:
-                self.api.trust_session()
+            if self.api.requires_2fa or self.api.requires_2sa:
+                if ask_code is None:
+                    raise AuthNeeded("Apple wants you to sign in again")
+                code = ask_code()
+                if not code:
+                    raise AuthFailed("Timed out waiting for the code. Try connecting again.")
+                if not self.api.validate_2fa_code(code):
+                    raise AuthFailed("That code didn't work. Try connecting again and use the newest code.")
+                if not self.api.is_trusted_session:
+                    self.api.trust_session()
+        except (AuthNeeded, AuthFailed):
+            raise
+        except Exception as e:  # noqa: BLE001 - every refusal becomes a message, never a crash
+            raise AuthFailed(refusal(e)) from e
 
     # ---------- photos ----------
     def assets(self, on_progress: Callable[[int], None] | None = None) -> Iterator[Asset]:
@@ -230,9 +232,32 @@ class ICloud:
         a._raw.delete()
 
 
+TERMS = ("Apple has updated iCloud's terms and this Apple ID hasn't accepted them yet. Sign in at icloud.com "
+         "(or open Settings on the iPhone) and accept them, then Reconnect.")
+
+
+def refusal(e: Exception) -> str:
+    """Why Apple refused, in words for the account card."""
+    from pyicloud import exceptions as x
+
+    if isinstance(e, x.PyiCloudAcceptTermsException):
+        return TERMS
+    if isinstance(e, x.PyiCloudAccountLockedException):
+        return "Apple has locked this Apple ID. Unlock it at iforgot.apple.com, then Reconnect."
+    if isinstance(e, x.PyiCloudServiceNotActivatedException):
+        return explain("setup is not complete")
+    if isinstance(e, (x.PyiCloudFailedLoginException, x.PyiCloudPasswordException)):
+        return explain(str(e))
+    if isinstance(e, (x.PyiCloudServiceUnavailable, x.PyiCloudConnectionException)):
+        return "Apple's iCloud service isn't answering right now. Try again in a few minutes."
+    return explain(str(e))
+
+
 def explain(message: str) -> str:
     m = message.lower()
-    if "setup is not complete" in m or "not complete" in m:
+    if "terms" in m and "accept" in m:
+        return TERMS
+    if "setup is not complete" in m or "not complete" in m or "not activated" in m:
         return ("Apple says iCloud setup isn't finished. Sign in at icloud.com once; if Advanced Data Protection is on, "
                 "turn on 'Access iCloud Data on the Web'. Then try again.")
     if "invalid" in m and ("password" in m or "email" in m) or "incorrect" in m:

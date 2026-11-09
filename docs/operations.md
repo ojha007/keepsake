@@ -41,7 +41,7 @@ Every photo and video has a row in the ledger, keyed by Apple's asset ID: where 
 
 ## How big libraries are handled
 
-Each run lists the library, checks the ledger, and archives only what's missing, oldest first, in batches of up to `BATCH_GB` (40 GB) so they fit on the archiver's 200 GB disk. Each batch is downloaded, uploaded, verified and given previews, and then its disk space is freed before the next starts. The account card shows a progress bar ("3,214 of 41,380"), and **Watch live** shows each step.
+Each run lists the library, checks the ledger, and archives only what's missing, oldest first, in batches of up to `BATCH_GB` (5 GB), so progress is saved to the ledger every 10–15 minutes. Each batch is downloaded, uploaded, verified and given previews, and then its disk space is freed before the next starts. The account card shows a progress bar ("3,214 of 41,380"), and **Watch live** shows each step.
 
 If a run stops partway, everything finished so far is recorded in the ledger and the next run carries on. A photo that won't download is skipped and retried next time. Nothing is removed from iCloud unless that exact photo is verified in the archive.
 

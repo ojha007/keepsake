@@ -339,3 +339,27 @@ def test_link_types_in_the_code_from_the_website(aws):
     cfg = config(aws, MODE="link")
     assert archive.link(cfg, st, archive.Store(cfg), lambda *a: cloud) == 0
     assert cloud.code == "123456" and st.fields["status"] == "linked"
+
+
+def test_connecting_never_crashes_or_hangs(aws):
+    class Terms(FakeCloud):
+        def connect(self, ask_code=None):
+            raise icloud.AuthFailed(icloud.TERMS)
+
+    class Boom(FakeCloud):
+        def connect(self, ask_code=None):
+            raise RuntimeError("something unexpected")
+
+    cfg = config(aws, MODE="link")
+    st = FakeState()
+    assert archive.link(cfg, st, archive.Store(cfg), lambda *a: Terms([])) == 1
+    assert st.fields["status"] == "failed" and "accept them, then Reconnect" in st.fields["message"]
+    st = FakeState()
+    assert archive.link(cfg, st, archive.Store(cfg), lambda *a: Boom([])) == 1
+    assert st.fields["status"] == "failed" and "RuntimeError" in st.fields["message"]
+
+
+def test_a_scheduled_run_blocked_by_new_terms_says_why(aws, monkeypatch):
+    code, st, _ = run(aws, FakeCloud([], auth=icloud.AuthFailed(icloud.TERMS)), monkeypatch)
+    assert code == archive.EXIT_RECONNECT and st.fields["status"] == "needs_reconnect"
+    assert "updated iCloud's terms" in st.fields["message"] and "updated iCloud's terms" in st.runs[-1]["message"]
