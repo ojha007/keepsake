@@ -15,6 +15,8 @@ __pycache__/
 
 .DS_Store
 infra/backend.hcl
+# made by ./keepsake deploy for this deployment (public half of the photo key; not secret)
+infra/media-public-key.pem
 infra/terraform.tfstate.pre-s3-backup
 
 # Downloads from Claude

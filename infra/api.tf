@@ -61,7 +61,8 @@ resource "aws_iam_role_policy" "api" {
         Effect = "Allow"
         Action = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameter"]
         Resource = ["arn:aws:ssm:${var.region}:${data.aws_caller_identity.me.account_id}:parameter/${var.project}/accounts/*",
-        aws_ssm_parameter.workos_api_key.arn]
+          aws_ssm_parameter.workos_api_key.arn,
+        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.me.account_id}:parameter${local.media_key_param}"]
       },
       {
         Effect    = "Allow"
@@ -117,6 +118,8 @@ locals {
     DEFAULT_KEEP_DAYS    = tostring(var.keep_days)
     ALERTS_TOPIC         = aws_sns_topic.alerts.arn
     ARCHIVER_LOG_GROUP   = aws_cloudwatch_log_group.this.name
+    MEDIA_KEY_ID         = aws_cloudfront_public_key.media.id
+    MEDIA_KEY_PARAM      = local.media_key_param
   })
 }
 

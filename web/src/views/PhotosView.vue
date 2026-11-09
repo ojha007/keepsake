@@ -217,7 +217,7 @@ const summary = computed(() => {
 .banner.soon { background: color-mix(in srgb, #c98a1b 12%, var(--surface)); border-color: color-mix(in srgb, #c98a1b 35%, transparent); }
 @media (hover: hover) { .with-rail { padding-right: 56px; } }
 .newer { display: flex; justify-content: center; margin: 4px 0 10px; }
-.to-newest { position: fixed; z-index: 30; right: 60px; bottom: max(16px, env(safe-area-inset-bottom)); box-shadow: var(--shadow); }
+.to-newest { position: fixed; z-index: 30; right: 60px; bottom: calc(16px + var(--tabbar)); box-shadow: var(--shadow); }
 .empty { text-align: center; color: var(--muted); padding: 56px 16px; max-width: 460px; margin: 0 auto; }
 .empty h2 { font-family: var(--font-display); color: var(--text); margin: 0 0 6px; }
 </style>

@@ -13,7 +13,7 @@ function save(blob, name) {
 
 async function fetchBytes(url) {
   // no-store: the same image may be cached from an <img> without CORS headers
-  const res = await fetch(url, { mode: "cors", cache: "no-store", credentials: "omit" });
+  const res = await fetch(url, { cache: "no-store", credentials: "same-origin" }); // /media/ needs the photo cookies
   if (!res.ok) throw new Error(`download failed (${res.status})`);
   return new Uint8Array(await res.arrayBuffer());
 }

@@ -599,3 +599,57 @@ def test_timeline_months(env):
     store.table().put_item(Item={"pk": "MONTHS#home", "sk": "amir#2019-04", "count": 99})
     api.handler({"job": "backfill"}, None)
     assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2021-12", 1], ["2019-04", 3]]}
+
+
+def test_photos_through_cloudfront_with_household_cookies(env, monkeypatch):
+    import base64 as b64
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    import media
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    boto3.client("ssm").put_parameter(Name="/keepsake/media-signing-key", Value=pem, Type="SecureString")
+    monkeypatch.setattr(media, "KEY_ID", "K2TESTKEY")
+    monkeypatch.setattr(media, "KEY_PARAM", "/keepsake/media-signing-key")
+    monkeypatch.setattr(auth, "PUBLIC_URL", "https://d123.cloudfront.net")
+    media._private_key.cache_clear()
+
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    a = add_item(51, "home", "amir", "2019-07-01T10:00:00Z", "park")
+
+    st, _, r = call("GET", "/api/me", sid=sid)
+    jar = {c.split("=", 1)[0]: c.split("=", 1)[1].split(";")[0] for c in r["cookies"]}
+    assert set(jar) == {"CloudFront-Policy", "CloudFront-Signature", "CloudFront-Key-Pair-Id"} and jar["CloudFront-Key-Pair-Id"] == "K2TESTKEY"
+    assert all("Path=/media/" in c and "HttpOnly" in c and "Secure" in c for c in r["cookies"])
+    unb64 = lambda s: b64.b64decode(s.replace("-", "+").replace("_", "=").replace("~", "/"))  # noqa: E731
+    policy = unb64(jar["CloudFront-Policy"])
+    assert json.loads(policy)["Statement"][0]["Resource"] == "https://d123.cloudfront.net/media/households/home/*"
+    key.public_key().verify(unb64(jar["CloudFront-Signature"]), policy, padding.PKCS1v15(), hashes.SHA1())  # raises if wrong
+
+    # the app's photos use stable /media/ addresses; downloads of originals and shared albums use signed S3 links
+    card = call("GET", "/api/timeline", sid=sid)[1]["items"][0]
+    assert card["thumb_url"] == "/media/households/home/amir/thumbs/2019/07/IMG_51.HEIC.jpg"
+    assert card["preview_url"] == "/media/households/home/amir/previews/2019/07/IMG_51.HEIC.jpg"
+    assert call("POST", "/api/items/download", body={"item_ids": [a]}, sid=sid)[1]["files"][0]["url"].startswith("/media/")
+    alb = call("POST", "/api/albums", body={"name": "Trip", "item_ids": [a]}, sid=sid)[1]
+    token = call("POST", f"/api/albums/{alb['id']}/shares", body={"days": 7}, sid=sid)[1]["token"]
+    assert call("GET", f"/api/public/shares/{token}")[1]["items"][0]["thumb_url"].startswith("https://")
+
+    # signing out clears them
+    _, _, r = call("POST", "/api/auth/logout", sid=sid)
+    assert any(c.startswith("CloudFront-Policy=;") and "Max-Age=0" in c for c in r["cookies"])
+
+
+def test_sign_in_only_returns_to_this_site():
+    for bad in ["https://evil.com", "//evil.com", "/\\evil.com", "/\\\\evil.com", "\\evil.com", "/a\r\nSet-Cookie: x=1", "", None, "evil.com"]:
+        assert auth._safe_next(bad) == "/", bad
+    assert auth._safe_next("/people?x=1#y") == "/people?x=1#y"
+
+
+def test_download_names_cannot_break_the_header(env):
+    url = api._signed("households/home/amir/photos/2019/07/x.HEIC", 'evil"\r\nX-Injected: 1\\.HEIC')
+    disposition = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["response-content-disposition"][0]
+    assert disposition == 'attachment; filename="evil___X-Injected: 1_.HEIC"'

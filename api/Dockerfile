@@ -2,7 +2,7 @@
 FROM public.ecr.aws/lambda/python:3.12
 
 # boto3 pinned so S3 Vectors APIs exist; fastembed + text model for turning searches into vectors
-RUN pip install --no-cache-dir "boto3==1.43.114" "fastembed==0.9.1" "onnxruntime==1.31.1" -t "${LAMBDA_TASK_ROOT}"
+RUN pip install --no-cache-dir "boto3==1.43.114" "fastembed==0.9.1" "onnxruntime==1.31.1" "cryptography==50.0.2" -t "${LAMBDA_TASK_ROOT}"
 
 ENV MODELS_DIR=/opt/models EMBED_MODEL=jinaai/jina-clip-v1
 COPY fetch_models.py /tmp/fetch_models.py

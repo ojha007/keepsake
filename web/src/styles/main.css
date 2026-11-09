@@ -78,3 +78,13 @@ a { color: var(--accent); }
 /* cards */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
 .section-title { font-family: var(--font-display); font-size: 22px; font-weight: 600; margin: 24px 0 6px; }
+
+/* phones: room for the bottom tab bar (AppHeader) */
+:root { --tabbar: 0px; }
+@media (max-width: 640px) { :root { --tabbar: calc(62px + env(safe-area-inset-bottom)); } }
+.page { padding-bottom: calc(48px + var(--tabbar)); }
+
+/* gentle page changes */
+.page-enter-active, .page-leave-active { transition: opacity 0.16s ease; }
+.page-enter-from, .page-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .page-enter-active, .page-leave-active { transition: none; } }

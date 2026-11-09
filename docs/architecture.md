@@ -67,6 +67,14 @@ Archive runs update `last_run` (state, message, files, exit code) on the account
 
 Videos and Live Photos get an H.264 MP4 preview (`videos/<path>.mp4`: up to 1280×720 for videos, 720×720 without sound for Live Photos) so they play in any browser.
 
+## How photos reach the browser
+
+- **Signed in:** `/api/me` (called when the app loads) sets three CloudFront signed cookies with `Path=/media/`, `HttpOnly` and `Secure`. Their policy allows `https://<app>/media/households/<your household>/*` for 6 hours (the app renews them). Cards carry stable addresses, `/media/households/<hh>/<account>/(thumbs|previews|videos)/<path>`.
+- **CloudFront** checks the cookies against the key group (`media.tf`). A viewer-request function maps `/media/<key>` to the archive bucket and refuses anything but previews, thumbnails and videos. CloudFront reads the bucket through origin access control, and the bucket policy only allows those three folders. Responses are cached at the edge and in the browser for a day (`Cache-Control: private, max-age=86400`).
+- **Keys:** `./keepsake deploy` makes the RSA key pair once. The private half goes straight into SSM (`/<project>/media-signing-key`), never into Terraform state; the public half is `infra/media-public-key.pem`.
+- **Everything else:** originals (downloads after a restore) and shared albums (visitors have no cookies) use 1-hour signed S3 links. If a tab outlives the cookies, the app renews them through `/api/me` and retries the photo once.
+- **The viewer** shows the grid's thumbnail at once and fades the full preview in over it, so moving between photos never flashes. It also fetches the next photos' previews ahead of time.
+
 ## How search works
 
 **Indexing.** The indexer stores the scene vector in `photos`, with metadata `household`, `member` (the account), `year` and `type`. Each face vector is compared against `faces`, filtered to the same household. If cosine similarity is at least `FACE_MATCH_THRESHOLD` (0.5), the face joins that person; otherwise it starts a new, unnamed person.

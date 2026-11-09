@@ -125,7 +125,7 @@ async function removeFromAlbum() {
 </template>
 
 <style scoped>
-.selbar { position: fixed; z-index: 40; left: 50%; transform: translateX(-50%); bottom: max(12px, env(safe-area-inset-bottom));
+.selbar { position: fixed; z-index: 40; /* above the phone tab bar (z 30) */ left: 50%; transform: translateX(-50%); bottom: calc(12px + var(--tabbar));
   width: min(720px, calc(100% - 16px)); background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
   box-shadow: var(--shadow); padding: 8px 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 .count { display: flex; align-items: center; gap: 6px; font-size: 14px; min-width: 0; }

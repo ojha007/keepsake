@@ -94,7 +94,7 @@ From the computer that runs Keepsake:
 | `make test` | Run all tests (in Docker) |
 | `make help` | Everything else |
 
-The runbook (alerts, restores, upgrades, backups, uninstalling) is in [docs/operations.md](docs/operations.md).
+The runbook (alerts, restores, upgrades, backups, uninstalling) is in [docs/operations.md](docs/operations.md). To work on the app on your computer (`make dev` runs it with sample data, `make dev-live` with your real photos), see [docs/development.md](docs/development.md). The security model and the latest review are in [docs/security.md](docs/security.md).
 
 ## What it costs
 
@@ -123,7 +123,8 @@ A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terrafor
 - **Household isolation:** every query is limited to the signed-in person's household, and the indexer rejects any file whose household doesn't match its location.
 - **The archive is protected:** the archiver may add to the archive but is explicitly denied deleting from it. Versioning is on, and the bucket refuses `terraform destroy`.
 - **Safe deletion from iCloud:** nothing leaves iCloud until it's verified in S3 (size + MD5) and has a preview, and a separate check confirms every old item was actually downloaded.
-- **Web hardening:** strict Content Security Policy, HSTS and `X-Frame-Options: DENY`. Photos are served through 1-hour signed links.
+- **Web hardening:** strict Content Security Policy, HSTS and `X-Frame-Options: DENY`.
+- **Photos in the app** come through CloudFront at `/media/…` on the app's own domain, so browsers and CloudFront cache them. They're unlocked by CloudFront signed cookies that cover only your household's previews, thumbnails and videos, valid for 6 hours (renewed automatically) and only sent to `/media/`. CloudFront can't reach originals or metadata. Originals and shared-album links use 1-hour signed S3 links.
 
 ## Sharing Keepsake with friends
 

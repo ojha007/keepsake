@@ -10,6 +10,10 @@ const showHeader = computed(() => route.name && !route.meta.bare);
 
 <template>
   <AppHeader v-if="showHeader" />
-  <RouterView />
+  <RouterView v-slot="{ Component, route }">
+    <Transition name="page" mode="out-in">
+      <component :is="Component" :key="route.path" />
+    </Transition>
+  </RouterView>
   <ToastHost />
 </template>

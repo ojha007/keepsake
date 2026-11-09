@@ -92,6 +92,25 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
 
 data "aws_iam_policy_document" "tls_only" {
   for_each = local.buckets
+  # The app's photos through CloudFront (media.tf): previews, thumbnails and videos only, never originals or metadata
+  dynamic "statement" {
+    for_each = each.key == "archive" ? [1] : []
+    content {
+      sid       = "CloudFrontReadsPreviews"
+      effect    = "Allow"
+      actions   = ["s3:GetObject"]
+      resources = [for kind in ["previews", "thumbs", "videos"] : "${each.value.arn}/households/*/*/${kind}/*"]
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "AWS:SourceArn"
+        values   = [aws_cloudfront_distribution.web.arn]
+      }
+    }
+  }
   statement {
     sid       = "DenyInsecureTransport"
     effect    = "Deny"

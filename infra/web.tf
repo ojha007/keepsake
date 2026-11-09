@@ -39,6 +39,14 @@ resource "aws_cloudfront_origin_access_control" "web" {
 
 resource "aws_cloudfront_response_headers_policy" "web" {
   name = "${var.project}-security"
+  # Keepsake never uses these: tell browsers to refuse them, whatever a page tries
+  custom_headers_config {
+    items {
+      header   = "Permissions-Policy"
+      value    = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+      override = true
+    }
+  }
   security_headers_config {
     content_security_policy {
       override = true
@@ -105,6 +113,12 @@ resource "aws_cloudfront_distribution" "web" {
   }
 
   origin {
+    domain_name              = aws_s3_bucket.archive.bucket_regional_domain_name
+    origin_id                = "media"
+    origin_access_control_id = aws_cloudfront_origin_access_control.web.id
+  }
+
+  origin {
     domain_name = local.api_origin
     origin_id   = "api"
     custom_origin_config {
@@ -125,6 +139,23 @@ resource "aws_cloudfront_distribution" "web" {
     origin_request_policy_id   = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # Managed-AllViewerExceptHostHeader (cookies, query)
     response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
     compress                   = true
+  }
+
+  # the app's photos (media.tf): signed cookies required, cached at the edge
+  ordered_cache_behavior {
+    path_pattern               = "/media/*"
+    target_origin_id           = "media"
+    viewer_protocol_policy     = "https-only"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.media.id
+    trusted_key_groups         = [aws_cloudfront_key_group.media.id]
+    compress                   = false # JPEG and MP4 are already compressed
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.media.arn
+    }
   }
 
   default_cache_behavior {

@@ -238,6 +238,7 @@ cmd_deploy() {
   aws_env
   push_archiver
   push_api
+  ensure_media_key
   say "Creating or updating everything else (review the plan, then type yes)"
   terraform apply
   push_api  # point the Lambdas at the image now that they exist
@@ -255,6 +256,33 @@ cmd_web() {
 }
 
 # The WorkOS secret key goes straight from .env into SSM (encrypted), never into Terraform state.
+# The key pair behind the signed cookies that unlock photos through CloudFront (/media/). Made once, with Node's
+# crypto in Docker. The private half goes straight into SSM (encrypted): never into Terraform state or this folder.
+# The public half is infra/media-public-key.pem, which Terraform gives to CloudFront.
+ensure_media_key() {
+  local param pub="$ROOT/infra/media-public-key.pem" tmp
+  param="/$(setting project keepsake)/media-signing-key"
+  if [[ -s "$pub" ]] && aws ssm get-parameter --name "$param" --query Parameter.Name --output text >/dev/null 2>&1; then
+    return 0
+  fi
+  say "Creating the key that lets the app load photos through CloudFront"
+  tmp="$(mktemp -d)"
+  chmod 700 "$tmp"
+  docker run --rm -v "$tmp:/out" "${NODE_IMAGE:-node:22.23.2-alpine}" node -e '
+    const { generateKeyPairSync } = require("crypto"); const fs = require("fs");
+    const k = generateKeyPairSync("rsa", { modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+    fs.writeFileSync("/out/private.pem", k.privateKey, { mode: 0o600 }); fs.writeFileSync("/out/public.pem", k.publicKey);'
+  if ! aws ssm put-parameter --name "$param" --type SecureString --overwrite \
+       --description "Signs the cookies that unlock Keepsake photos in CloudFront" --value "$(cat "$tmp/private.pem")" >/dev/null; then
+    rm -rf "$tmp"
+    die "Couldn't save the photo key in SSM (see the error above)."
+  fi
+  mv "$tmp/public.pem" "$pub"
+  rm -rf "$tmp"
+  ok "Photo key created (private half in SSM: $param)"
+}
+
 store_workos_key() {
   local param; param="$(tf_out workos_api_key_parameter)"
   if [[ -z "${KEEPSAKE_WORKOS_API_KEY:-}" ]]; then

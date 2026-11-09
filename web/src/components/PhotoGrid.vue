@@ -209,10 +209,16 @@ function onRemoved(ids) {
 .pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
 .lfav { color: var(--accent); font-size: 16px; }
 .list .check { top: 50%; left: 4px; transform: translateY(-50%); }
-.month { grid-column: 1 / -1; margin: 18px 2px 6px; font-family: var(--font-display); font-size: 18px; font-weight: 600; }
+.month { grid-column: 1 / -1; margin: 12px 0 4px; padding: 8px 2px 6px; font-family: var(--font-display); font-size: 18px; font-weight: 600;
+  /* stays at the top while you scroll through that month */
+  position: sticky; top: calc(55px + max(10px, env(safe-area-inset-top))); z-index: 4; /* just under the header */
+  background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .month:first-child { margin-top: 2px; }
 .cell { position: relative; }
-.tile { position: absolute; inset: 0; padding: 0; border: 0; overflow: hidden; border-radius: 4px; background: var(--surface-2);
+.tile { position: absolute; inset: 0; padding: 0; border: 0; overflow: hidden; border-radius: 6px;
+  /* a soft shimmer until the photo arrives */
+  background: linear-gradient(100deg, var(--surface-2) 30%, color-mix(in srgb, var(--surface-2) 55%, var(--surface)) 50%, var(--surface-2) 70%) 0 0 / 300% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
   -webkit-touch-callout: none; user-select: none; touch-action: manipulation; }
 .tile img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.25s, transform 0.2s; }
 .tile img.loaded { opacity: 1; }
@@ -231,4 +237,7 @@ function onRemoved(ids) {
 .cell.on .check { background: var(--accent); border-color: #fff; color: #fff; }
 .more { height: 64px; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
 .bar-space { height: 84px; }
+.tile:has(img.loaded) { animation: none; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .tile { animation: none; } }
 </style>

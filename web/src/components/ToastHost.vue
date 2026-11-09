@@ -11,7 +11,7 @@ import { toasts } from "../lib/session.js";
 </template>
 
 <style scoped>
-.toasts { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+.toasts { position: fixed; left: 50%; bottom: calc(max(20px, env(safe-area-inset-bottom)) + var(--tabbar)); transform: translateX(-50%);
   z-index: 60; display: grid; gap: 8px; width: max-content; max-width: calc(100% - 32px); }
 .toast { background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; box-shadow: var(--shadow); }
 .toast.error { background: var(--danger); color: #fff; }

@@ -59,6 +59,7 @@ from botocore.exceptions import ClientError
 
 import auth
 import jobs
+import media
 import store
 from query import parse
 from store import client, table, to_dynamo
@@ -96,7 +97,9 @@ def handler(event, context):
             if headers.get("x-keepsake") != "1":
                 raise HttpError(403, "missing request header")
         if path == "/api/auth/logout" and method == "POST":
-            return auth.logout(event)
+            resp = auth.logout(event)
+            resp["cookies"] = [*resp.get("cookies", []), *media.clear()]
+            return resp
 
         user = auth.current_user(event)
         qs = event.get("queryStringParameters") or {}
@@ -108,7 +111,10 @@ def handler(event, context):
             if match and m == method:
                 if admin_only and not ctx["admin"]:
                     raise HttpError(403, "Only family admins can do that")
-                return _json(200, fn(ctx, *(urllib.parse.unquote(g) for g in match.groups())))
+                resp = _json(200, fn(ctx, *(urllib.parse.unquote(g) for g in match.groups())))
+                if fn is me and media.enabled():
+                    resp["cookies"] = media.cookies(ctx["household"], auth.PUBLIC_URL)
+                return resp
         raise HttpError(404, "not found")
     except auth.AuthError as e:
         return _json(e.status, {"error": e.msg})
@@ -125,9 +131,19 @@ def _json(status: int, data: Any) -> dict:
 
 
 def _url(key: str, download_name: str | None = None) -> str:
+    """Link for the signed-in app: previews, thumbnails and videos through CloudFront (cacheable, unlocked by the
+    household's media cookies); anything else, or a download, as a signed S3 link."""
+    if not download_name and media.enabled() and any(f"/{k}" in key for k in media.KINDS):
+        return media.path(key)
+    return _signed(key, download_name)
+
+
+def _signed(key: str, download_name: str | None = None) -> str:
+    """A signed S3 link (originals, shared albums), valid for an hour."""
     params = {"Bucket": store.ARCHIVE_BUCKET, "Key": key}
-    if download_name:
-        params["ResponseContentDisposition"] = f'attachment; filename="{download_name}"'
+    if download_name:  # the name goes into a header: no quotes, backslashes or line breaks
+        safe = re.sub(r'[\x00-\x1f\x7f"\\]', "_", download_name)[:200]
+        params["ResponseContentDisposition"] = f'attachment; filename="{safe}"'
     return client("s3").generate_presigned_url("get_object", Params=params, ExpiresIn=URL_TTL)
 
 
@@ -153,7 +169,8 @@ def _focus(item: dict) -> list[float] | None:
 def _card(item: dict, people: dict[str, dict], favs: set[str] | None = None) -> dict:
     names = [people[p]["name"] for p in item.get("people", []) if p in people and people[p].get("name")]
     return {"id": item["id"], "account": item["member"], "type": item["type"], "taken_at": item["taken_at"],
-            "duration": item.get("duration"), "thumb_url": _url(item["thumb"]), "people": names,
+            "duration": item.get("duration"), "thumb_url": _url(item["thumb"]), "preview_url": _url(item["preview"]),
+            "people": names,
             "w": item.get("width"), "h": item.get("height"), "archived": item.get("archived", True),
             "fav": item["id"] in favs if favs is not None else False, "focus": _focus(item)}
 
@@ -1029,8 +1046,8 @@ def public_share(event, token: str) -> dict:
         if not it or it.get("household") != share["household"]:
             continue
         out.append({"id": it["id"], "type": it["type"], "taken_at": it["taken_at"], "duration": it.get("duration"),
-                    "w": it.get("width"), "h": it.get("height"), "focus": _focus(it), "thumb_url": _url(it["thumb"]),
-                    "preview_url": _url(it["preview"]), "video_url": _url(it["video"]) if it.get("video") else None})
+                    "w": it.get("width"), "h": it.get("height"), "focus": _focus(it), "thumb_url": _signed(it["thumb"]),
+                    "preview_url": _signed(it["preview"]), "video_url": _signed(it["video"]) if it.get("video") else None})
     if not before:  # count opens (not scrolling) on both copies of the link
         for key in ({"pk": f"SHARE#{token}", "sk": "META"}, {"pk": f"HH#{share['household']}", "sk": f"SHARE#{share['album']}#{token}"}):
             table().update_item(Key=key, UpdateExpression="ADD #v :one", ConditionExpression="attribute_exists(pk)",

@@ -16,7 +16,7 @@ PY_IMAGE := python:3.12-slim
 
 .DEFAULT_GOAL := help
 .PHONY: help init configure deploy workos web push push-archiver push-api logs logs-indexer logs-api \
-        status open retry backfill stop plan test test-api test-web lint fmt clean
+        status open retry backfill stop dev dev-live plan test test-api test-web lint fmt clean
 
 help: ## Show this help
 	@echo "Keepsake: make <target>"
@@ -77,11 +77,25 @@ backfill: ## After an upgrade: bring already-indexed photos up to date (e.g. put
 	@$(K) backfill
 
 # ---------- development ----------
+NODE_IMAGE ?= node:22.23.2-alpine
+# 127.0.0.1: only this computer can reach it (dev-live carries your session)
+DEV_RUN = docker run --rm -it -p 127.0.0.1:5173:5173 -v "$(CURDIR)/web:/app" -w /app -e KEEPSAKE_POLL=1
+
+dev: ## Run the web app on this computer with sample data (no AWS, no sign-in): http://localhost:5173
+	@echo "Keepsake (sample data) at http://localhost:5173  (Ctrl+C to stop)"
+	@$(DEV_RUN) -e KEEPSAKE_MOCK=1 $(NODE_IMAGE) sh -c '[ -d node_modules ] || npm ci --no-audit --no-fund; npm run dev -- --host 0.0.0.0'
+
+dev-live: ## Run the web app on this computer against your deployed Keepsake: make dev-live SESSION=<cookie value>
+	@[ -n "$(SESSION)" ] || { echo "Needs your session: see docs/development.md (make dev-live SESSION=...)"; exit 1; }
+	@url="$$(./keepsake open | tail -n 1)"; echo "Keepsake (your real photos, via $$url) at http://localhost:5173  (Ctrl+C to stop)"; \
+	  $(DEV_RUN) -e KEEPSAKE_API="$$url" -e KEEPSAKE_SESSION="$(SESSION)" $(NODE_IMAGE) \
+	  sh -c '[ -d node_modules ] || npm ci --no-audit --no-fund; npm run dev -- --host 0.0.0.0'
+
 test: test-api test-web ## Run all tests (in Docker)
 
 test-api: ## Backend tests (Python, in Docker)
 	@docker run --rm -v "$(CURDIR):/src" -w /src $(PY_IMAGE) sh -c \
-	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" "pyicloud==2026.10.1" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
+	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" "pyicloud==2026.10.1" "cryptography==50.0.2" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
 
 test-web: ## Web app tests (Vue, in Docker)
 	@bin/npm ci --loglevel=error

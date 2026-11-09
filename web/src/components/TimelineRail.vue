@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.rail { position: fixed; z-index: 20; right: 0; top: 76px; bottom: 24px; width: 52px; touch-action: none; user-select: none;
+.rail { position: fixed; z-index: 20; right: 0; top: 76px; bottom: calc(24px + var(--tabbar)); width: 52px; touch-action: none; user-select: none;
   opacity: 0.35; transition: opacity 0.25s; cursor: ns-resize; }
 @media (hover: hover) { .rail:hover { opacity: 1; } }
 .rail.awake { opacity: 1; }
@@ -125,7 +125,7 @@ onBeforeUnmount(() => {
 .bubble { position: absolute; right: 56px; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
   background: var(--text); color: var(--bg); font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 999px;
   box-shadow: var(--shadow); }
-@media (max-width: 719px) { .rail { top: 64px; width: 44px; } .year { font-size: 10px; } }
+@media (max-width: 719px) { .rail { top: 76px; width: 44px; } .year { font-size: 10px; } }
 /* on touch screens the rail only takes touches right after scrolling, so taps on photos underneath still work,
    and shows a handle to drag instead of every year (the month bubble says where you are) */
 @media (hover: none) {

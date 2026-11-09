@@ -94,7 +94,12 @@ def redirect(location: str, cookies: list[str] | None = None) -> dict:
 
 
 def _safe_next(path: str | None) -> str:
-    return path if path and path.startswith("/") and not path.startswith("//") else "/"
+    """Only a path on this site. Browsers treat "/\\evil.com" like "//evil.com", so backslashes (and control
+    characters) are refused too: otherwise a crafted sign-in link could bounce someone to another site."""
+    if (not path or not path.startswith("/") or path.startswith("//") or "\\" in path
+            or any(ord(c) < 32 or ord(c) == 127 for c in path)):
+        return "/"
+    return path[:1000]
 
 
 # ---------- flow ----------
