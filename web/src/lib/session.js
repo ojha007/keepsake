@@ -46,12 +46,15 @@ export const accountName = (id) => session.accounts.find((a) => a.id === id)?.na
 export const toasts = reactive({ items: [] });
 let nextToast = 1;
 
-export function toast(message, kind = "info") {
+// action: optional { label, run } shown as a button on the toast (e.g. Undo), which stays a little longer
+export function toast(message, kind = "info", action = null) {
   const id = nextToast++;
-  toasts.items.push({ id, message, kind });
-  setTimeout(() => {
-    toasts.items = toasts.items.filter((t) => t.id !== id);
-  }, 4500);
+  toasts.items.push({ id, message, kind, action });
+  setTimeout(() => dismissToast(id), action ? 7000 : 4500);
+}
+
+export function dismissToast(id) {
+  toasts.items = toasts.items.filter((t) => t.id !== id);
 }
 
 export function toastError(err) {

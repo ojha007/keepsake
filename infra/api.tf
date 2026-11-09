@@ -32,7 +32,7 @@ resource "aws_iam_role_policy" "indexer" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat(local.common_lambda_statements, [
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${aws_s3_bucket.archive.arn}/*/items/*" },
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.archive.arn}/*/items/*", "${aws_s3_bucket.archive.arn}/*/meta/*"] },
       { Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource = aws_sqs_queue.index.arn },
     ])
   })
@@ -56,7 +56,9 @@ resource "aws_iam_role_policy" "api" {
         Resource  = aws_s3_bucket.archive.arn
         Condition = { StringLike = { "s3:prefix" = ["households/*"] } }
       },
-      { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = "arn:aws:lambda:${var.region}:${data.aws_caller_identity.me.account_id}:function:${var.project}-api" },
+      # queue background jobs (and erasing, which the purge Lambda does), and run the tasks queue (worker Lambda)
+      { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = [aws_sqs_queue.tasks.arn, aws_sqs_queue.erase.arn] },
+      { Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource = aws_sqs_queue.tasks.arn },
       { # iCloud passwords (write/delete) and the WorkOS key (read)
         Effect = "Allow"
         Action = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameter"]
@@ -118,13 +120,16 @@ locals {
     DEFAULT_KEEP_DAYS    = tostring(var.keep_days)
     ALERTS_TOPIC         = aws_sns_topic.alerts.arn
     ARCHIVER_LOG_GROUP   = aws_cloudwatch_log_group.this.name
+    TASKS_QUEUE_URL      = aws_sqs_queue.tasks.url
+    ERASE_QUEUE_URL      = aws_sqs_queue.erase.url
+    TRASH_DAYS           = "30"
     MEDIA_KEY_ID         = aws_cloudfront_public_key.media.id
     MEDIA_KEY_PARAM      = local.media_key_param
   })
 }
 
 resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = toset(["indexer", "api"])
+  for_each          = toset(["indexer", "api", "purge", "worker"])
   name              = "/aws/lambda/${var.project}-${each.key}"
   retention_in_days = 30
 }
@@ -162,13 +167,57 @@ resource "aws_lambda_function" "api" {
   package_type  = "Image"
   image_uri     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
   architectures = ["arm64"]
-  timeout       = 120  # web requests are still cut off at 30 s by API Gateway; background jobs get longer
+  timeout       = 300  # web requests are still cut off at 30 s by API Gateway; background jobs get longer
   memory_size   = 3008 # loads the text model on the first search after a cold start
   image_config {
     command = ["api.handler"]
   }
   environment {
     variables = local.api_env
+  }
+  depends_on = [aws_cloudwatch_log_group.lambda]
+}
+
+# ---------- Erasing Recently Deleted for good ----------
+# Its own Lambda and role: the only part of Keepsake allowed to delete from the archive (every version, since
+# the bucket is versioned). It only erases photos that are in Recently Deleted (see api/app/purge.py).
+resource "aws_iam_role" "purge" {
+  name               = "${var.project}-purge"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy" "purge" {
+  name = "purge"
+  role = aws_iam_role.purge.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(local.common_lambda_statements, [
+      {
+        Effect    = "Allow"
+        Action    = ["s3:ListBucketVersions"]
+        Resource  = aws_s3_bucket.archive.arn
+        Condition = { StringLike = { "s3:prefix" = ["households/*"] } }
+      },
+      { Effect = "Allow", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/households/*" },
+      { Effect = "Allow", Action = ["s3vectors:DeleteVectors"], Resource = [aws_s3vectors_index.photos.index_arn, aws_s3vectors_index.faces.index_arn] },
+      { Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource = aws_sqs_queue.erase.arn },
+    ])
+  })
+}
+
+resource "aws_lambda_function" "purge" {
+  function_name = "${var.project}-purge"
+  role          = aws_iam_role.purge.arn
+  package_type  = "Image"
+  image_uri     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
+  architectures = ["arm64"]
+  timeout       = 900
+  memory_size   = 512
+  image_config {
+    command = ["purge.handler"]
+  }
+  environment {
+    variables = merge(local.lambda_env, { TRASH_DAYS = "30" })
   }
   depends_on = [aws_cloudwatch_log_group.lambda]
 }

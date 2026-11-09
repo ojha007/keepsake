@@ -15,6 +15,8 @@ const props = defineProps({
   hasMore: { type: Boolean, default: false },
   selectable: { type: Boolean, default: true },
   albumId: { type: String, default: null }, // enables "Remove from album"
+  place: { type: String, default: "library" }, // library | hidden | deleted: which actions the selection bar offers
+  manage: { type: Boolean, default: true },    // offer Hide / Delete (off for lists that aren't the library itself)
 });
 const emit = defineEmits(["open", "more", "removed", "unfavourited"]);
 
@@ -172,6 +174,7 @@ function onRemoved(ids) {
   <div ref="sentinel" class="more" aria-hidden="true">{{ loading ? "Loading…" : "" }}</div>
   <div v-if="selecting" class="bar-space" aria-hidden="true"></div>
   <SelectionBar v-if="selecting" :items="selectedItems" :total="items.length" :album-id="albumId"
+    :list="manage ? items : null" :place="place"
     @clear="clear" @select-all="selectAll" @removed="onRemoved" @unfavourited="emit('unfavourited', $event)" />
 </template>
 

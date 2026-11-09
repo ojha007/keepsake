@@ -1,18 +1,25 @@
 <script setup>
 // Albums: shared by the whole family. Favourites are personal and shown first.
+// Below them, Media types (like Apple's Photos): Videos, Selfies, Live Photos, Panoramas, ... sorted automatically.
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import CollectionIcon from "../components/CollectionIcon.vue";
+import { cropPosition } from "../lib/layout.js";
 import { api } from "../lib/api.js";
 import { plural } from "../lib/format.js";
-import { toastError } from "../lib/session.js";
+import { session, toastError } from "../lib/session.js";
 
 const router = useRouter();
 const albums = ref(null);
 const favCount = ref(0);
 const favCover = ref(null);
 const name = ref("");
+const collections = ref(null);
+const places = ref(null);
 
 onMounted(async () => {
+  api.collections().then((d) => { collections.value = d.collections; }).catch(() => { collections.value = []; });
+  api.places().then((d) => { places.value = d; }).catch(() => { places.value = null; });
   try {
     const [a, f] = await Promise.all([api.albums(), api.favorites()]);
     albums.value = a.albums;
@@ -58,6 +65,40 @@ async function create() {
       </RouterLink>
     </div>
     <p v-if="albums && !albums.length" class="muted empty">No family albums yet. Create one above, or from any photo.</p>
+
+    <section v-if="collections === null || collections.length" class="types" aria-labelledby="types-h">
+      <h2 id="types-h" class="sub">Media types</h2>
+      <div class="type-list">
+        <template v-if="collections">
+          <RouterLink v-for="c in collections" :key="c.id" :to="`/collections/${c.id}`" class="type">
+            <span class="tcover">
+              <img v-if="c.cover_url" :src="c.cover_url" alt="" loading="lazy"
+                :style="{ objectPosition: cropPosition(c, 1) }" @load="$event.target.classList.add('in')" />
+            </span>
+            <CollectionIcon :id="c.id" class="ticon" />
+            <span class="tname">{{ c.name }}</span>
+            <span class="tcount muted">{{ c.count.toLocaleString() }}</span>
+          </RouterLink>
+        </template>
+        <span v-for="n in 4" v-else :key="n" class="type ghost" aria-hidden="true"><span class="tcover"></span></span>
+      </div>
+    </section>
+
+    <section class="types" aria-labelledby="util-h">
+      <h2 id="util-h" class="sub">Utilities</h2>
+      <div class="type-list">
+        <RouterLink to="/hidden" class="type util">
+          <svg class="uicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3 4M6.6 6.6C4.2 8 2.6 10.3 2 12c1 2.5 5 7 10 7a9.8 9.8 0 0 0 4.4-1M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+          <span class="tname">Hidden</span>
+          <span class="tcount muted">{{ places ? places.hidden.toLocaleString() : "" }}</span>
+        </RouterLink>
+        <RouterLink v-if="session.admin" to="/deleted" class="type util">
+          <svg class="uicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>
+          <span class="tname">Recently Deleted</span>
+          <span class="tcount muted">{{ places ? places.deleted.toLocaleString() : "" }}</span>
+        </RouterLink>
+      </div>
+    </section>
   </main>
 </template>
 
@@ -72,4 +113,26 @@ async function create() {
 .cover.fav:not([style*="url"]) { background: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); }
 .small { font-size: 12px; }
 .empty { margin-top: 24px; }
+.types { margin-top: 34px; }
+.sub { font-size: 20px; margin: 0 0 12px; }
+.type-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+.type { display: grid; grid-template-columns: 44px 22px 1fr auto; align-items: center; gap: 12px; padding: 8px 14px 8px 8px;
+  border-radius: 14px; background: var(--surface); border: 1px solid var(--line); color: var(--text); text-decoration: none;
+  transition: transform 0.15s, background 0.15s; }
+.type:hover { background: var(--surface-2); }
+.type:active { transform: scale(0.98); }
+.tcover { width: 44px; height: 44px; border-radius: 10px; overflow: hidden; background: var(--surface-2); }
+.tcover img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.3s; }
+.tcover img.in { opacity: 1; }
+.ticon { color: var(--accent); }
+.tname { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcount { font-size: 13px; font-variant-numeric: tabular-nums; }
+.type.ghost { height: 62px; }
+.type.util { grid-template-columns: 44px 1fr auto; min-height: 62px; }
+.uicon { width: 44px; height: 24px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.type.ghost .tcover { animation: shimmer 1.4s ease-in-out infinite; }
+@keyframes shimmer { 50% { opacity: 0.5; } }
+@media (max-width: 520px) { .type-list { grid-template-columns: 1fr; gap: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+  .type { border: 0; border-radius: 0; border-bottom: 1px solid var(--line); }
+  .type:last-child { border-bottom: 0; } }
 </style>

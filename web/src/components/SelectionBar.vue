@@ -5,15 +5,29 @@ import AlbumPicker from "./AlbumPicker.vue";
 import ModalDialog from "./ModalDialog.vue";
 import { api } from "../lib/api.js";
 import { downloadFiles } from "../lib/download.js";
+import { eraseItems, moveItems } from "../lib/library.js";
 import { plural } from "../lib/format.js";
-import { toast, toastError } from "../lib/session.js";
+import { session, toast, toastError } from "../lib/session.js";
 
 const props = defineProps({
   items: { type: Array, required: true }, // the selected items
   total: { type: Number, required: true },
   albumId: { type: String, default: null },
+  list: { type: Array, default: null }, // the photos on screen: hiding or deleting takes them out of it
+  place: { type: String, default: "library" }, // library | hidden | deleted
 });
 const emit = defineEmits(["clear", "select-all", "removed", "unfavourited"]);
+
+async function move(kind) {
+  if (tooMany()) return;
+  busy.value = kind;
+  if (await moveItems(kind, props.list || [], props.items.slice(0, MAX))) emit("clear");
+  busy.value = "";
+}
+async function erase() {
+  if (tooMany()) return;
+  if (await eraseItems(props.list || [], props.items.slice(0, MAX))) emit("clear");
+}
 
 const MAX = 500;
 const busy = ref("");
@@ -101,13 +115,24 @@ async function removeFromAlbum() {
         <span aria-live="polite"><b>{{ progress || (items.length ? `${items.length} selected` : "Select photos") }}</b></span>
         <button v-if="items.length < total && !progress" class="link" @click="emit('select-all')">Select all {{ total }}</button>
       </div>
-      <div class="actions">
+      <div v-if="place === 'deleted'" class="actions">
+        <button class="act" :disabled="none" @click="move('recover')"><span aria-hidden="true">↺</span>Recover</button>
+        <button class="act danger" :disabled="none" @click="erase"><span aria-hidden="true">✕</span>Erase</button>
+      </div>
+      <div v-else-if="place === 'hidden'" class="actions">
+        <button class="act" :disabled="none" @click="move('unhide')"><span aria-hidden="true">◉</span>Unhide</button>
+        <button class="act" :disabled="none" @click="download"><span aria-hidden="true">↓</span>Download</button>
+        <button v-if="session.admin" class="act danger" :disabled="none" @click="move('delete')"><span aria-hidden="true">⌫</span>Delete</button>
+      </div>
+      <div v-else class="actions">
         <button class="act" :disabled="none" @click="favourite">
           <span aria-hidden="true">{{ allFav ? "♥" : "♡" }}</span>{{ allFav ? "Unfavourite" : "Favourite" }}</button>
         <button class="act" :disabled="none" @click="tooMany() || (picking = true)"><span aria-hidden="true">＋</span>Album</button>
         <button class="act" :disabled="none" @click="download"><span aria-hidden="true">↓</span>Download</button>
         <button class="act" :disabled="none || !archived.length" @click="restoring = true"><span aria-hidden="true">⟲</span>Originals</button>
         <button v-if="albumId" class="act danger" :disabled="none" @click="removeFromAlbum"><span aria-hidden="true">−</span>Remove</button>
+        <button v-if="list" class="act" :disabled="none" @click="move('hide')"><span aria-hidden="true">◌</span>Hide</button>
+        <button v-if="list && session.admin" class="act danger" :disabled="none" @click="move('delete')"><span aria-hidden="true">⌫</span>Delete</button>
       </div>
     </div>
     <AlbumPicker v-if="picking" :item-ids="ids" @close="picking = false" />
@@ -137,7 +162,8 @@ async function removeFromAlbum() {
 .act:hover:not(:disabled) { background: var(--surface-2); }
 .act:disabled { opacity: 0.4; cursor: default; }
 .act.danger { color: var(--danger); }
-@media (max-width: 520px) { .selbar { flex-direction: column; align-items: stretch; } .actions { justify-content: space-between; } }
+@media (max-width: 520px) { .selbar { flex-direction: column; align-items: stretch; } .actions { justify-content: space-between; }
+  .act { min-width: 52px; padding: 6px 4px; font-size: 11px; } }
 .row { display: flex; gap: 8px; margin-top: 14px; }
 .small { font-size: 13px; }
 </style>

@@ -1,4 +1,5 @@
 """The pyicloud-based archiver (archive.py + ledger.py) against a fake iCloud library and a fake AWS (moto)."""
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -124,7 +125,8 @@ def run(tmp_path, cloud, monkeypatch, **env):
     made = []
 
     def fake_previews(self, staging, groups, recent):
-        for g in groups:
+        for group in groups:
+            g = group["files"]
             made.append((g, recent))
             boto3.client("s3").put_object(Bucket=BUCKET, Key=f"{PREFIX}/previews/{g[0]}.jpg", Body=b"p")
     monkeypatch.setattr(archive.Run, "previews", fake_previews)
@@ -363,3 +365,63 @@ def test_a_scheduled_run_blocked_by_new_terms_says_why(aws, monkeypatch):
     code, st, _ = run(aws, FakeCloud([], auth=icloud.AuthFailed(icloud.TERMS)), monkeypatch)
     assert code == archive.EXIT_RECONNECT and st.fields["status"] == "needs_reconnect"
     assert "updated iCloud's terms" in st.fields["message"] and "updated iCloud's terms" in st.runs[-1]["message"]
+
+
+def test_apple_media_types_reach_keepsake(aws, monkeypatch):
+    d = days_ago(800)
+    month = d.strftime("%Y/%m")
+    put_old(f"{month}/IMG_1.HEIC", 1000)              # archived earlier (adopted): tagged through the tags file
+    put_old(f"{month}/IMG_1-adjusted.JPEG", 400, preview=False)
+    pano = make_asset("A1", "IMG_1.HEIC", d, size=1000, adjusted=400)
+    shot = make_asset("A2", "IMG_2.PNG", d, size=500)  # new: tagged in its own item file (groups.json)
+    shot.tags.add("screenshots")
+    cloud = FakeCloud([pano, shot])
+    cloud.smart_tags = lambda: {"A1": {"panoramas"}}
+    code, _st, _made = run(aws, cloud, monkeypatch)
+    assert code == 0
+    body = json.loads(boto3.client("s3").get_object(Bucket=BUCKET, Key=f"{PREFIX}/meta/apple.tags.json")["Body"].read())
+    # the adopted photo's Keepsake item is named after its primary file (the edit), like make_previews does
+    assert body["items"] == {archive.item_id(PREFIX, [f"{month}/IMG_1.HEIC", f"{month}/IMG_1-adjusted.JPEG"]): ["panoramas"]}
+    assert archive.primary_rel([f"{month}/IMG_1.HEIC", f"{month}/IMG_1-adjusted.JPEG"]).endswith("-adjusted.JPEG")
+
+
+def test_new_assets_carry_their_media_types_to_previews(aws, monkeypatch):
+    shot = make_asset("A2", "IMG_2.PNG", days_ago(800), size=500)
+    shot.tags.add("screenshots")
+    seen = []
+    monkeypatch.setattr(archive.Run, "previews", lambda self, staging, gs, recent: seen.extend(gs))
+    st = FakeState()
+    cfg = config(aws)
+    assert archive.archive(cfg, st, archive.Store(cfg), lambda *a: FakeCloud([shot]), ledger) == 0
+    assert seen and seen[0]["tags"] == ["screenshots"] and seen[0]["files"][0].endswith("IMG_2.PNG")
+
+
+def test_item_ids_match_make_previews():
+    pytest.importorskip("pillow_heif")
+    from pathlib import Path
+
+    import make_previews
+    for rels in (["2020/01/IMG_1.HEIC", "2020/01/IMG_1-adjusted.JPEG", "2020/01/IMG_1_HEVC.MOV"],
+                 ["2020/01/IMG_3.HEIC", "2020/01/IMG_3.MOV"], ["2020/01/IMG_4.MOV"], ["2020/01/IMG_5.JPG", "2020/01/IMG_5.HEIC"]):
+        primary, _ = make_previews.pick_primary([Path(r) for r in rels])
+        assert archive.primary_rel(rels) == primary.as_posix()
+
+
+def test_photos_erased_in_keepsake_never_come_back(aws, monkeypatch):
+    a = make_asset("A1", "IMG_1.HEIC", days_ago(400))
+    r = make_asset("R1", "IMG_R.HEIC", days_ago(5))
+    cloud = FakeCloud([a, r])
+    run(aws, cloud, monkeypatch)
+    # erased from Recently Deleted (purge.py marks the ledger), and its archived copy is gone
+    rows = ledger.load(HH, ACC)
+    boto3.client("s3").delete_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{rows['A1']['files']['original']['key']}")
+    for aid in ("A1", "R1"):
+        rows[aid]["erased_at"] = 1
+    ledger.save(HH, ACC, [rows["A1"], rows["R1"]])
+    cloud.downloads.clear()
+    code, st, made = run(aws, cloud, monkeypatch, PREVIEWS_DONE="0")
+    assert code == 0 and cloud.downloads == [] and made == []  # not re-archived or re-previewed
+    assert st.fields["ledger"]["assets"] == 0
+    assert cloud.deleted == []  # "Free up iCloud space" is off: left in iCloud
+    run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
+    assert sorted(cloud.deleted) == ["A1", "R1"]  # on: removed from iCloud too, recent or not

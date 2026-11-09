@@ -125,6 +125,11 @@ resource "aws_s3_bucket_notification" "archive" {
     events        = ["s3:ObjectCreated:*"]
     filter_suffix = ".item.json"
   }
+  queue { # Apple's media types (Panoramas, Screenshots, ...) for photos already in Keepsake
+    queue_arn     = aws_sqs_queue.index.arn
+    events        = ["s3:ObjectCreated:*"]
+    filter_suffix = ".tags.json"
+  }
   depends_on = [aws_sqs_queue_policy.index]
 }
 

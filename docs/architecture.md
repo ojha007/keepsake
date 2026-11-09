@@ -8,8 +8,10 @@ Keepsake is serverless. Nothing runs between archive runs except Lambdas that wa
 |---|---|---|---|
 | Web app | S3 + CloudFront (+ a CloudFront Function for page routes) | `web/`, `infra/web.tf` | Vue 3 single-page app; `/api/*` is served on the same domain |
 | Sign-in | WorkOS AuthKit (hosted pages) | `api/app/auth.py` | Server-side code flow; Keepsake keeps its own session cookie |
-| Web API | API Gateway HTTP API + Lambda | `api/app/api.py` | Photos, search, people, iCloud accounts, family, restore |
-| Jobs | the same Lambda | `api/app/jobs.py` | Starts archiver tasks; monthly dispatch |
+| Web API | API Gateway HTTP API + Lambda | `api/app/api.py` → `web/`, `routes/`, `services/` | Photos, search, people, iCloud accounts, family, restore (see *API code layout*) |
+| Background jobs | SQS FIFO `tasks` queue + worker Lambda | `api/app/worker.py`, `background.py`, `infra/queues.tf` | Big hide/delete batches, album clean-up, merging people, storage counts, backfill; in order per household, retried, then a dead-letter queue |
+| Erasing | SQS `erase` queue + purge Lambda (own role) | `api/app/purge.py` | The only part allowed to delete from the archive; only photos in Recently Deleted |
+| Archiver tasks | the API Lambda | `api/app/jobs.py` | Starts archiver tasks; monthly dispatch |
 | Schedule | EventBridge Scheduler | `infra/archiver.tf` | Monthly `{"job":"dispatch"}` to the API Lambda |
 | Archiver | ECS Fargate (ARM64, 2 vCPU, 8 GB, up to 200 GB disk), one task definition | `archiver/` | Connect iCloud (2FA hand-off) and archive runs |
 | Originals | S3, Deep Archive class, versioned | `infra/storage.tf` | `households/<hh>/<account>/photos/YYYY/MM/<file>` |
@@ -91,6 +93,63 @@ The scene text becomes a vector with the same model. Then:
 - **People named:** the results are the photos where *all* of them appear, ranked by how well they match the scene text.
 - **No people:** an S3 Vectors query, always filtered to the household, returns the top 100.
 
+## API code layout
+
+```
+api/app/
+  api.py          Lambda entry: schedules ({"job": ...}) -> background.py, web requests -> web/app.py
+  web/            the HTTP layer
+    http.py         Request (with the signed-in User), Response, HttpError
+    router.py       Router + Access (PUBLIC / MEMBER / ADMIN), path placeholders like {item} and {album}
+    middleware.py   the pipeline every request goes through, in order
+    app.py          runs the pipeline and turns results into Lambda responses (+ security headers)
+  routes/         the endpoints, one module per area (session, photos, items, library, collections, albums,
+                  shares, people, accounts, members, storage); each only parses input, calls services, shapes output
+  services/       the rules: links, cards, places (library/hidden/deleted), guards (ownership), collections,
+                  originals, library (hide/delete), accounts, tasks (queues), maintenance (background jobs)
+  background.py   jobs by name (JOBS); worker.py runs queued ones, purge.py erases
+  indexer.py, store.py, auth.py, media.py, query.py, jobs.py   as before
+```
+
+**Every request goes through the middleware**, in this order: `error_boundary` (any failure becomes a JSON error;
+500s are logged, never shown) → `resolve_route` (404/405) → `csrf_guard` (changes need the `X-Keepsake` header) →
+`authenticate` (a valid session for a current member, unless the route is public) → `authorize` (admin routes).
+
+**Every route declares its access**, and the router refuses one that doesn't. Only signing in, signing out and
+shared-album links are public. Tests walk every registered route and check that, without a session or with a
+made-up one, each non-public route answers 401, admin routes answer 403 to members, and every change needs the
+CSRF header, so a new endpoint can't be left open by accident.
+
+**Adding an endpoint:** pick the module in `routes/` (or add one and import it in `routes/__init__.py`), then
+
+```python
+@router.post("/api/albums/{album}/pin", access=Access.MEMBER)
+def album_pin(req: Request, album_id: str):
+    album = guards.album(req, album_id)      # 404 unless it's this household's
+    ...
+```
+
+Slow or bulk work goes to the queue: `tasks.enqueue("job_name", req.household, **payload)` and a function in
+`background.JOBS`. Jobs for one household run in the order they were queued.
+
+## Media types (Videos, Selfies, Panoramas, ...)
+
+Like Apple's Photos, every photo is sorted into media types automatically (**Albums → Media types**, the photo's
+details, and searches such as "selfies 2023"). The indexer files an item into each type it belongs to
+(`collections_of` in `api/app/indexer.py`), from three sources:
+
+| Source | Types |
+|---|---|
+| Apple (pyicloud), on the asset record | Screenshots (`assetSubtypeV2`), Bursts (`burstId`) |
+| Apple's smart albums, listed each run | Panoramas, Slo-mo, Time-lapse, Screenshots |
+| The photo's own file (`make_previews.py`) | Selfies (front-camera lens in EXIF), Portraits (HEIC depth map), Screenshots (EXIF comment), Slo-mo (100+ fps) |
+| What the item shows | Videos, Live Photos, RAW (`.dng` etc.), very wide photos (panoramas), PNGs with no camera (screenshots) |
+
+New photos carry their types in their item file. For photos already in Keepsake, each archive run writes
+`households/<hh>/<account>/meta/apple.tags.json` (Apple's types, by Keepsake item); uploading it notifies the indexer
+like an item file does, and the indexer adds the types to those items. Apple's types only cover photos still in iCloud;
+Selfies and Portraits need the original file, so photos archived before this feature only get them if they're processed again.
+
 ## DynamoDB layout (single table)
 
 | pk | sk | What |
@@ -101,7 +160,7 @@ The scene text becomes a vector with the same model. Then:
 | `HH#<hh>` | `ACCOUNT#<id>` | iCloud account: Apple ID, status, last_run, keep_days, delete_from_icloud; `gsi2` = `ACCOUNTS` / `<hh>#<id>` |
 | `SESSION#<random>` | `META` | browser session (TTL) |
 | `AUTH#<state>` | `META` | in-flight sign-in (TTL) |
-| `ITEM#<id>` | `META` | a photo/video; `gsi1` = `TL#<hh>#<account>` / `<taken_at>#<id>` (timeline) |
+| `ITEM#<id>` | `META` | a photo/video; `gsi1` = `<place>#<hh>#<account>` / `<taken_at>#<id>`, where place is `TL` (the timeline), `HIDDEN`, `TRASH` (Recently Deleted, with `trashed_at`) or `ERASED` (a small marker left by `purge.py` so the photo is never re-added) |
 | `PERSON#<pid>` | `META` | a person (face group); `gsi2` = `PEOPLE#<hh>` / `<pid>` |
 | `PERSON#<pid>` | `ITEM#<taken_at>#<id>` | photos of this person |
 | `PERSON#<pid>` | `FACE#<face_id>` | faces in this group (used when merging) |
@@ -112,6 +171,8 @@ The scene text becomes a vector with the same model. Then:
 | `FAV#<hh>#<email>` | `ITEM#<item>` | one person's favourite |
 | `ASSET#<hh>#<account>` | `<Apple asset ID>` | the archive ledger: files (key, size, SHA-256), archived/adopted, previews version, recent, deleted from iCloud, gone |
 | `MONTHS#<hh>` | `<account>#<YYYY-MM>` | photos in that month (`count`), for the timeline's year rail; added to by the indexer, recounted by `backfill` |
+| `COLL#<hh>#<type>` | `<taken_at>#<id>` | a photo in a media type (`videos`, `selfies`, `live`, `portrait`, `panoramas`, `timelapse`, `slomo`, `bursts`, `screenshots`, `raw`), with its account |
+| `COLLS#<hh>` | `<account>#<type>` | photos of that media type (`count`); kept by the indexer, recounted by `backfill` |
 | `SHARE#<token>` | `META` | an album share link: household, album, expires (TTL); looked up without sign-in |
 | `HH#<hh>` | `SHARE#<album>#<token>` | the same link, for listing and turning off; `views` counts opens |
 

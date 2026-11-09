@@ -17,6 +17,7 @@ What protects your photos, and what's still up to you. Reviewed November 2026.
 - **Previews, thumbnails and videos** load from `/media/` through CloudFront, unlocked by **signed cookies that only cover your household**. The cookies last 6 hours, are renewed by the app, are only sent to `/media/`, and are cleared on sign-out. Someone removed from the family loses access to photos within hours.
 - **What CloudFront can reach:** a function refuses anything but previews, thumbnails and videos, and the bucket policy only lets this one CloudFront distribution read those three folders. It can't reach originals or the photo metadata files.
 - **Protecting the archive:** the archive bucket is private, versioned, refuses plain HTTP and can't be removed by `terraform destroy`. The archiver may add to it but is explicitly denied deleting from it.
+- **Deleting photos:** only admins can delete, and a deleted photo waits 30 days in Recently Deleted. Erasing is done by its own Lambda and role (`keepsake-purge`), the only one allowed to delete from the archive; the web API can't delete anything itself, and the purge Lambda only erases photos that are in Recently Deleted, inside their own account folder. Hiding (anyone) never deletes anything.
 
 ## Secrets
 
@@ -31,6 +32,7 @@ What protects your photos, and what's still up to you. Reviewed November 2026.
 ## The web app
 
 - **Headers:** a strict Content Security Policy (scripts only from the app itself, no inline scripts), HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: same-origin`, and a `Permissions-Policy` refusing camera, microphone, location and payments.
+- **Every API route goes through the same middleware:** sign-in check (a valid session for a current family member), admin check, and CSRF check, in one place (`api/app/web/middleware.py`). Each route must declare who may call it; only signing in/out and shared-album links are public, and tests check every registered route is refused without a session.
 - **Cross-site requests:** every change needs a custom request header, which another site can't send.
 - **Sign-in:** after signing in you're only sent back to a path on this site. Links such as `//evil.com` or `/\evil.com` are refused.
 - **Abuse:** API Gateway limits the API to 20 requests a second (bursts of 50), and an AWS budget alert watches spending.

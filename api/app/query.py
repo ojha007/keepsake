@@ -13,6 +13,10 @@ FILLER = {"and", "with", "&", "+", "photo", "photos", "picture", "pictures", "pi
 WEAK = {"in", "at", "on", "the", "a", "an", "to", "from", "during", "by"}
 VIDEO_WORDS = {"video", "videos", "clip", "clips"}
 ME_WORDS = ["me", "myself", "i"]
+# media types (collections) people search for; checked as phrases before the words are split
+MEDIA_TYPES = [(r"live ?photos?", "live"), (r"selfies?", "selfies"), (r"screen ?shots?", "screenshots"),
+               (r"panoramas?|panos?", "panoramas"), (r"portraits?(?: mode)?", "portrait"), (r"slo-?mo|slow[- ]motion", "slomo"),
+               (r"time-?lapses?", "timelapse"), (r"bursts?", "bursts"), (r"raw(?: photos?)?", "raw")]
 
 
 @dataclass
@@ -21,6 +25,7 @@ class Parsed:
     text: str = ""
     year: int | None = None
     videos_only: bool = False
+    collection: str | None = None  # "selfies", "screenshots", ... (see MEDIA_TYPES)
     unknown_me: bool = False  # user typed "me" but hasn't marked themselves yet
 
 
@@ -32,6 +37,13 @@ def parse(q: str, people: list[dict], email: str | None) -> Parsed:
     if year:
         out.year = int(year.group(1))
         s = s[: year.start()] + " " + s[year.end():]
+
+    for pattern, coll in MEDIA_TYPES:
+        m = re.search(r"(?<![\w'])(?:" + pattern + r")(?![\w'])", s)
+        if m:
+            out.collection = coll
+            s = s[: m.start()] + " " + s[m.end():]
+            break
 
     # alias -> person id; longest aliases first so "my son" beats "son"
     alias: dict[str, str] = {}

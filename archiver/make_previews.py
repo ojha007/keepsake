@@ -3,7 +3,8 @@
 
     make_previews.py <staging_dir> <out_dir> <household_id> <account_id> [groups.json]
 
-groups.json (from archive.py) lists which files belong to each asset; without it, files are grouped by name.
+groups.json (from archive.py) lists which files belong to each asset, with Apple's media types
+([{"files": [...], "tags": [...]}], or plain lists of files); without it, files are grouped by name.
 
 For every item (a photo, a Live Photo = image + _HEVC.MOV, or a video) it writes:
     <out>/previews/<rel>.jpg       1600px JPEG for the viewer and for AI indexing
@@ -92,6 +93,35 @@ def exif_info(img: Image.Image) -> tuple[dict | None, str | None]:
     return gps, camera
 
 
+def exif_tags(img: Image.Image) -> set[str]:
+    """Media types the photo's own metadata reveals: selfies (front camera), screenshots, portraits (depth map)."""
+    tags: set[str] = set()
+    try:
+        exif = img.getexif()
+        sub = exif.get_ifd(0x8769)
+        lens = str(sub.get(0xA434, "")).lower()
+        if "front" in lens:
+            tags.add("selfies")
+        comment = sub.get(0x9286, b"")
+        if b"screenshot" in (comment if isinstance(comment, bytes) else str(comment).encode()).lower():
+            tags.add("screenshots")
+        if img.info.get("depth_images"):
+            tags.add("portrait")
+    except Exception:  # noqa: BLE001 - metadata is best-effort
+        pass
+    return tags
+
+
+def frame_rate(path: Path) -> float | None:
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
+                              "-print_format", "json", str(path)], capture_output=True, text=True, timeout=60, check=True).stdout
+        num, _, den = json.loads(out)["streams"][0]["avg_frame_rate"].partition("/")
+        return float(num) / float(den or 1) if float(den or 1) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def save_jpegs(img: Image.Image, preview: Path, thumb: Path) -> Image.Image:
     """Save preview + thumbnail; return the upright RGB preview image."""
     img = ImageOps.exif_transpose(img).convert("RGB")
@@ -157,7 +187,8 @@ def video_preview(src: Path, dest: Path, live: bool) -> bool:
     return True
 
 
-def process(staging: str, out: str, household: str, member: str, files: list[str]) -> tuple[str, str | None]:
+def process(staging: str, out: str, household: str, member: str, files: list[str],
+            tags: list[str] | None = None) -> tuple[str, str | None]:
     paths = [Path(f) for f in files]
     primary, kind = pick_primary(paths)
     rel = primary.relative_to(staging).as_posix()
@@ -165,12 +196,16 @@ def process(staging: str, out: str, household: str, member: str, files: list[str
     thumb = Path(out, "thumbs", rel + ".jpg")
     try:
         duration, gps, camera = None, None, None
+        found = set(tags or [])
         if kind == "video":
             duration, gps = video_info(primary)
+            if (frame_rate(primary) or 0) >= 100:  # filmed at 120/240 fps: slo-mo
+                found.add("slomo")
             img = video_frame(primary)
         else:
             img = Image.open(primary)
             gps, camera = exif_info(img)
+            found |= exif_tags(img)
             # edited versions often lack EXIF: fall back to the original's
             for other in (p for p in paths if p != primary and p.suffix.lower() in IMAGE_EXT):
                 if gps and camera:
@@ -178,6 +213,7 @@ def process(staging: str, out: str, household: str, member: str, files: list[str
                 try:
                     with Image.open(other) as o:
                         g2, c2 = exif_info(o)
+                        found |= exif_tags(o)
                     gps, camera = gps or g2, camera or c2
                 except Exception:  # noqa: BLE001
                     pass
@@ -226,6 +262,7 @@ def process(staging: str, out: str, household: str, member: str, files: list[str
         "preview": f"{prefix}/previews/{rel}.jpg",
         "thumb": f"{prefix}/thumbs/{rel}.jpg",
         "video": video_key,
+        "tags": sorted(found),
         "archived": not RECENT,
         **analysis,  # embedding, faces, model
     }
@@ -241,15 +278,18 @@ def main() -> int:
         return 2
     staging, out, household, member = sys.argv[1:5]
     if len(sys.argv) == 6:  # the archiver knows which files belong to each asset (from Apple): use that
-        listed = json.loads(Path(sys.argv[5]).read_text())
-        groups = {(str(i), ""): [Path(staging, rel) for rel in g if Path(staging, rel).is_file()] for i, g in enumerate(listed)}
+        listed = [g if isinstance(g, dict) else {"files": g} for g in json.loads(Path(sys.argv[5]).read_text())]
+        groups = {(str(i), ""): [Path(staging, rel) for rel in g["files"] if Path(staging, rel).is_file()] for i, g in enumerate(listed)}
+        tags = {(str(i), ""): g.get("tags") or [] for i, g in enumerate(listed)}
         groups = {k: v for k, v in groups.items() if v}
     else:  # no list (the icloudpd script): group by file name
         groups = group_files(Path(staging))
+        tags = {}
     ok = failed = 0
     workers = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(process, staging, out, household, member, [str(f) for f in fs]) for fs in groups.values()]
+        futures = [pool.submit(process, staging, out, household, member, [str(f) for f in fs], tags.get(k))
+                   for k, fs in groups.items()]
         for i, fut in enumerate(as_completed(futures), 1):
             rel, err = fut.result()
             if err:

@@ -6,6 +6,9 @@ Each asset becomes an `Asset` with up to three files ("versions"):
   adjusted  the edited version, if it was edited               IMG_0665-adjusted.JPEG
   live      a Live Photo's short video                         IMG_0665_HEVC.MOV (or IMG_0665.MOV for JPEG photos)
 Files go in a YYYY/MM folder by capture date (UTC), the same layout icloudpd used, so the existing archive lines up.
+
+Each asset also carries Apple's media types (`tags`), for the app's collections: screenshots and bursts come from
+the asset record; panoramas, slo-mo and time-lapse from Apple's smart albums (see ICloud.smart_tags).
 """
 from __future__ import annotations
 
@@ -48,6 +51,7 @@ class Asset:
     created: datetime    # capture date, UTC
     kind: str            # photo | live | video
     versions: list[Version] = field(default_factory=list)
+    tags: set[str] = field(default_factory=set)  # Apple's media types: screenshots, bursts, panoramas, ...
     _raw: object = None  # the pyicloud PhotoAsset (for downloading and deleting)
 
     @property
@@ -61,6 +65,29 @@ class Asset:
     @property
     def size(self) -> int:
         return sum(v.size for v in self.versions)
+
+
+# Apple's smart albums that become Keepsake collections (Videos and Live Photos come from the files themselves)
+SMART_ALBUMS = {"Panoramas": "panoramas", "Slo-mo": "slomo", "Time-lapse": "timelapse", "Screenshots": "screenshots"}
+SCREENSHOT_SUBTYPE = 3  # assetSubtypeV2 of a screenshot (the value pyicloud itself uses)
+
+
+def record_tags(p) -> set[str]:
+    """Media types written on the asset record itself."""
+    from pyicloud.services.photos_cloudkit.mappers import record_field_value
+
+    tags: set[str] = set()
+    rec = getattr(p, "asset_record", None)
+    if rec is None:
+        return tags
+    try:
+        if record_field_value(rec, "assetSubtypeV2") == SCREENSHOT_SUBTYPE:
+            tags.add("screenshots")
+        if record_field_value(rec, "burstId"):
+            tags.add("bursts")
+    except Exception:  # noqa: BLE001 - media types are nice to have
+        pass
+    return tags
 
 
 def clean_name(name: str) -> str:
@@ -99,7 +126,7 @@ def to_asset(p) -> Asset:
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     a = Asset(id=p.id, filename=p.filename, created=created.astimezone(timezone.utc),
-              kind="video" if p.item_type == "movie" else ("live" if live else "photo"), _raw=p)
+              kind="video" if p.item_type == "movie" else ("live" if live else "photo"), tags=record_tags(p), _raw=p)
     for kind, r in (("original", original), ("adjusted", adjusted), ("live", live)):
         if r is not None and r.url:
             a.versions.append(Version(kind, names[kind], int(r.size or 0), r.url, r.checksum))
@@ -150,6 +177,22 @@ class ICloud:
             n += 1
             if on_progress and n % 500 == 0:
                 on_progress(n)
+
+    def smart_tags(self) -> dict[str, set[str]]:
+        """Asset ID -> Apple media types, from Apple's smart albums (Panoramas, Slo-mo, ...). Best effort:
+        an album that can't be listed is skipped."""
+        out: dict[str, set[str]] = {}
+        albums = self.api.photos.albums
+        for name, tag in SMART_ALBUMS.items():
+            try:
+                album = albums.find(name) if hasattr(albums, "find") else albums[name]
+                if album is None:
+                    continue
+                for p in album:
+                    out.setdefault(p.id, set()).add(tag)
+            except Exception as e:  # noqa: BLE001
+                log.warning("couldn't list the %s album: %s", name, e)
+        return out
 
     def _chunks(self, url: str) -> Iterator[bytes]:
         photos = self.api.photos

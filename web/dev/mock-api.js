@@ -33,6 +33,21 @@ const items = [];
     });
   }
 }
+// media types, like the indexer would file them
+for (const [i, it] of items.entries()) {
+  const c = [];
+  if (it.type === "video") c.push("videos");
+  if (it.type === "live") c.push("live");
+  if (it.type === "photo" && i % 11 === 3) c.push("selfies");
+  if (it.type === "photo" && i % 10 === 1) c.push("portrait");
+  if (it.type === "photo" && i % 37 === 5) { c.push("panoramas"); it.w = 4800; it.h = 1400; }
+  if (it.type === "photo" && i % 17 === 8) { c.push("screenshots"); it.w = 1179; it.h = 2556; }
+  if (it.type === "video" && i % 2 === 0) c.push("slomo");
+  if (it.type === "photo" && i % 29 === 6) c.push("bursts");
+  it.collections = c;
+}
+const COLLECTIONS = { videos: "Videos", selfies: "Selfies", live: "Live Photos", portrait: "Portraits", panoramas: "Panoramas",
+  timelapse: "Time-lapse", slomo: "Slo-mo", bursts: "Bursts", screenshots: "Screenshots", raw: "RAW" };
 const byId = new Map(items.map((it) => [it.id, it]));
 const albums = new Map([
   ["b00000000001", { id: "b00000000001", name: "Japan 2023", ids: items.slice(40, 64).map((i) => i.id), created_by: "you@example.com" }],
@@ -71,7 +86,10 @@ const page = (list, before, n = 120) => {
   const out = rest.slice(0, n);
   return { items: out.map(card), next: rest.length > n ? `${out.at(-1).taken_at}#${out.at(-1).id}` : null };
 };
-const forAccount = (q) => (q.account && q.account !== "all" ? items.filter((i) => i.account === q.account) : items);
+// hidden / deleted photos (it.place) are out of every library list
+const lib = () => items.filter((i) => !i.place);
+const forAccount = (q) => (q.account && q.account !== "all" ? lib().filter((i) => i.account === q.account) : lib());
+const inPlace = (place) => items.filter((i) => i.place === place);
 
 function route(method, path, q, body) {
   let m;
@@ -99,7 +117,7 @@ function route(method, path, q, body) {
     const md = new Date().toISOString().slice(5, 10);
     const groups = [1, 2, 3].map((y) => {
       const year = new Date().getFullYear() - y;
-      const found = items.filter((i) => i.taken_at.startsWith(String(year))).slice(0, 4 + y);
+      const found = lib().filter((i) => i.taken_at.startsWith(String(year))).slice(0, 4 + y);
       return { year, years_ago: y, count: found.length, items: found.map(card) };
     }).filter((g) => g.count);
     return { date: md, groups };
@@ -109,6 +127,8 @@ function route(method, path, q, body) {
     const it = byId.get(m[1]);
     const name = `IMG_${parseInt(it.id, 16).toString().padStart(4, "0")}.HEIC`;
     return { ...card(it), video_url: it.type !== "photo" ? null : null, camera: "iPhone 15 Pro",
+      collections: it.place ? [] : it.collections.map((id) => ({ id, name: COLLECTIONS[id] })),
+      place: it.place || "library",
       faces: it.people.map((n) => ({ person_id: PEOPLE.find((p) => p.name === n).id, name: n, box: {} })),
       files: [{ name, size: 2_400_000 + parseInt(it.id, 16) * 997, status: it.archived ? "archived" : "in_icloud" }] };
   }
@@ -116,7 +136,47 @@ function route(method, path, q, body) {
     byId.get(m[1]).fav = method === "PUT";
     return { ok: true, fav: method === "PUT" };
   }
-  if (path === "/api/favorites" && method === "GET") return { items: items.filter((i) => i.fav).map(card), next: null };
+  if (path === "/api/collections") {
+    return { collections: Object.entries(COLLECTIONS).map(([id, name]) => {
+      const list = forAccount(q).filter((i) => i.collections.includes(id));
+      return list.length ? { id, name, count: list.length, cover_url: media(list[0], "thumbs"), focus: list[0].focus, w: list[0].w, h: list[0].h } : null;
+    }).filter(Boolean) };
+  }
+  if ((m = path.match(/^\/api\/collections\/([a-z]+)$/))) {
+    const list = forAccount(q).filter((i) => i.collections.includes(m[1]));
+    return { collection: { id: m[1], name: COLLECTIONS[m[1]] }, ...page(list, q.before, 60) };
+  }
+  if (path === "/api/items/hide") {
+    let n = 0;
+    for (const id of body.item_ids) {
+      const it = byId.get(id);
+      if (body.hidden !== false && !it.place) { it.place = "hidden"; n++; }
+      if (body.hidden === false && it.place === "hidden") { delete it.place; n++; }
+    }
+    return { changed: n };
+  }
+  if (path === "/api/items/trash") {
+    for (const id of body.item_ids) { const it = byId.get(id); it.wasHidden = it.place === "hidden"; it.place = "deleted"; it.trashed = now(); }
+    return { changed: body.item_ids.length, days: 30 };
+  }
+  if (path === "/api/items/untrash") {
+    for (const id of body.item_ids) { const it = byId.get(id); if (it.place === "deleted") it.place = it.wasHidden ? "hidden" : undefined; if (!it.place) delete it.place; }
+    return { changed: body.item_ids.length };
+  }
+  if (path === "/api/hidden") return { ...page(inPlace("hidden"), q.before, 60), days: 30 };
+  if (path === "/api/trash" && method === "GET") {
+    const r = page(inPlace("deleted"), q.before, 60);
+    for (const c of r.items) c.days_left = 30 - Math.floor((now() - byId.get(c.id).trashed) / DAY);
+    return { ...r, days: 30 };
+  }
+  if (path === "/api/places") return { hidden: inPlace("hidden").length, deleted: inPlace("deleted").length };
+  if (path === "/api/trash/empty") {
+    const ids = body.item_ids || inPlace("deleted").map((i) => i.id);
+    for (const id of ids) { const i = items.findIndex((x) => x.id === id && x.place === "deleted"); if (i >= 0) { byId.delete(id); items.splice(i, 1); } }
+    for (const a of albums.values()) a.ids = a.ids.filter((id) => byId.has(id));
+    return { ok: true };
+  }
+  if (path === "/api/favorites" && method === "GET") return { items: lib().filter((i) => i.fav).map(card), next: null };
   if (path === "/api/favorites") {
     for (const id of body.item_ids) byId.get(id).fav = body.fav;
     return { ok: true, count: body.item_ids.length };
@@ -133,7 +193,7 @@ function route(method, path, q, body) {
     const a = albums.get(m[1]);
     if (!a) return [404, { error: "not found" }];
     const sub = m[2] || "";
-    if (!sub && method === "GET") return { album: { id: a.id, name: a.name, count: a.ids.length }, items: a.ids.map((id) => card(byId.get(id))), next: null };
+    if (!sub && method === "GET") return { album: { id: a.id, name: a.name, count: a.ids.length }, items: a.ids.map((id) => byId.get(id)).filter((i) => i && !i.place).map(card), next: null };
     if (!sub && method === "PATCH") { a.name = body.name ?? a.name; return { ok: true }; }
     if (!sub && method === "DELETE") { albums.delete(a.id); return { ok: true }; }
     if (sub === "/items") { const before = a.ids.length; a.ids = [...new Set([...a.ids, ...body.item_ids])]; return { ok: true, added: a.ids.length - before }; }
@@ -160,7 +220,7 @@ function route(method, path, q, body) {
     cover_box: { left: 0.25, top: 0.1, width: 0.5, height: 0.5 } })) };
   if ((m = path.match(/^\/api\/people\/([0-9a-f]{12})\/items$/))) {
     const p = PEOPLE.find((x) => x.id === m[1]);
-    return { items: items.filter((i) => i.people.includes(p.name)).map(card), next: null };
+    return { items: lib().filter((i) => i.people.includes(p.name)).map(card), next: null };
   }
   if ((m = path.match(/^\/api\/people\/([0-9a-f]{12})$/))) { Object.assign(PEOPLE.find((x) => x.id === m[1]), body); return { ok: true }; }
   if (path === "/api/accounts" && method === "GET") {

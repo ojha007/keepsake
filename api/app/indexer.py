@@ -4,6 +4,8 @@ The archive job already ran the open-source models, so each item file carries:
   embedding  scene vector (jina-clip-v1)        -> S3 Vectors index "photos"
   faces      boxes + face vectors (ArcFace)     -> S3 Vectors index "faces", grouped into people
 This Lambda only stores and groups them; it calls no paid AI services.
+It also files every item into its collections (Videos, Selfies, Panoramas, ... like Apple's Media Types), from
+the item's own media types and <member>/meta/apple.tags.json (Apple's media types of items already indexed).
 Safe to re-run: items already indexed are skipped.
 """
 from __future__ import annotations
@@ -44,6 +46,9 @@ def _keys_from_sqs(record) -> list[str]:
 
 
 def index_item_key(key: str) -> None:
+    if key.endswith(".tags.json"):
+        apply_tags_file(key)
+        return
     obj = client("s3").get_object(Bucket=store.ARCHIVE_BUCKET, Key=key)
     item = json.loads(obj["Body"].read())
     existing = store.get_item(item["id"])
@@ -89,7 +94,87 @@ def index_item_key(key: str) -> None:
     }
     table().put_item(Item=to_dynamo(record))
     count_month(hid, item["member"], item["taken_at"])
+    set_collections(record, collections_of(record))
     print(json.dumps({"level": "info", "msg": "indexed", "id": item["id"], "faces": len(faces)}))
+
+
+# ---------------------------------------------------------------------------- collections (Apple's Media Types)
+COLLECTIONS = ("videos", "selfies", "live", "portrait", "panoramas", "timelapse", "slomo", "bursts", "screenshots", "raw")
+RAW_EXT = (".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2")
+PANORAMA_RATIO = 2.4  # wider (or taller) than this is a panorama, for photos archived without Apple's tag
+
+
+def collections_of(item: dict) -> set[str]:
+    """Which collections an item belongs in: Apple's and the photo's own media types (item["tags"]),
+    plus what the files show (videos, Live Photos, RAW, very wide photos, PNGs without a camera).
+    Hidden and deleted photos are in none (they're out of the library until they come back)."""
+    if not str(item.get("gsi1pk") or "TL#").startswith("TL#"):
+        return set()
+    out = {t for t in item.get("tags") or [] if t in COLLECTIONS}
+    kind = item.get("type")
+    if kind == "video":
+        out.add("videos")
+    elif kind == "live":
+        out.add("live")
+    w, h = float(item.get("width") or 0), float(item.get("height") or 0)
+    if kind != "video" and min(w, h) > 0 and max(w, h) / min(w, h) >= PANORAMA_RATIO:
+        out.add("panoramas")
+    if any(f["key"].lower().endswith(RAW_EXT) for f in item.get("files") or []):
+        out.add("raw")
+    if (item.get("primary") or "").lower().endswith(".png") and not item.get("camera"):
+        out.add("screenshots")
+    return out
+
+
+def coll_key(item: dict, c: str) -> dict:
+    return {"pk": f"COLL#{item['household']}#{c}", "sk": f"{item['taken_at']}#{item['id']}"}
+
+
+def set_collections(item: dict, new: set[str]) -> bool:
+    """File the item into exactly these collections (one small row per collection, newest first, and a
+    count per account). Returns whether anything changed."""
+    old = set(item.get("collections") or [])
+    if old == new and "collections" in item:
+        return False
+    hid, member, t = item["household"], item["member"], table()
+    for c in new - old:
+        t.put_item(Item={**coll_key(item, c), "item_id": item["id"], "member": member})
+        count_collection(hid, member, c, 1)
+    for c in old - new:
+        t.delete_item(Key=coll_key(item, c))
+        count_collection(hid, member, c, -1)
+    t.update_item(Key={"pk": f"ITEM#{item['id']}", "sk": "META"}, UpdateExpression="SET collections = :c",
+                  ExpressionAttributeValues={":c": sorted(new)})
+    item["collections"] = sorted(new)
+    return True
+
+
+def count_collection(hid: str, member: str, c: str, n: int) -> None:
+    table().update_item(Key={"pk": f"COLLS#{hid}", "sk": f"{member}#{c}"},
+                        UpdateExpression="ADD #c :n", ExpressionAttributeNames={"#c": "count"}, ExpressionAttributeValues={":n": n})
+
+
+def apply_tags_file(key: str) -> None:
+    """<households/hh/member>/meta/apple.tags.json from the archiver: {"items": {item_id: [tags]}}. Adds Apple's
+    media types to items already in Keepsake (items not indexed yet get them from their own item file)."""
+    parts = key.split("/")
+    if len(parts) != 5 or parts[0] != "households" or parts[3] != "meta":
+        raise ValueError(f"unexpected tags file {key}")
+    hid, member = parts[1], parts[2]
+    body = json.loads(client("s3").get_object(Bucket=store.ARCHIVE_BUCKET, Key=key)["Body"].read())
+    tags = {i: set(t) for i, t in (body.get("items") or {}).items() if isinstance(t, list)}
+    changed = 0
+    for group in store.chunks(sorted(tags), 100):
+        for item_id, it in store.batch_get_items(group).items():
+            if it.get("household") != hid or it.get("member") != member:  # never trust a file's claim about whose it is
+                continue
+            merged = sorted(set(it.get("tags") or []) | tags[item_id])
+            if merged != sorted(it.get("tags") or []):
+                table().update_item(Key={"pk": f"ITEM#{item_id}", "sk": "META"}, UpdateExpression="SET tags = :t",
+                                    ExpressionAttributeValues={":t": merged})
+                it["tags"] = merged
+            changed += set_collections(it, collections_of(it))
+    print(json.dumps({"level": "info", "msg": "media types", "key": key, "items": len(tags), "changed": changed}))
 
 
 def count_month(hid: str, member: str, taken_at: str, n: int = 1) -> None:
@@ -108,15 +193,22 @@ def geo_fields(item: dict) -> dict:
 
 def refresh_item(existing: dict, item: dict) -> None:
     """Item seen before (e.g. a recent photo that has now been archived, or a re-run that made a video
-    preview): update files and flags, keep the faces and scene vector already indexed."""
-    fields = {k: item[k] for k in ("files", "primary", "preview", "thumb", "video", "duration", "width", "height", "gps")
+    preview): update files and flags, keep the faces and scene vector already indexed.
+    A photo erased from Recently Deleted stays erased (its row is kept as a marker for exactly this)."""
+    if str(existing.get("gsi1pk", "")).startswith("ERASED#"):
+        print(json.dumps({"level": "info", "msg": "erased: not re-adding", "id": item["id"]}))
+        return
+    fields = {k: item[k] for k in ("files", "primary", "preview", "thumb", "video", "duration", "width", "height", "gps", "camera")
               if item.get(k) is not None}
+    if item.get("tags"):
+        fields["tags"] = sorted(set(existing.get("tags") or []) | set(item["tags"]))
     fields["archived"] = bool(existing.get("archived", True)) or bool(item.get("archived", True))
     fields.update(geo_fields(item))
     names = {f"#{k}": k for k in fields}
     table().update_item(Key={"pk": f"ITEM#{item['id']}", "sk": "META"},
                         UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
                         ExpressionAttributeNames=names, ExpressionAttributeValues=to_dynamo({f":{k}": v for k, v in fields.items()}))
+    set_collections({**existing, **fields}, collections_of({**existing, **fields}))
     print(json.dumps({"level": "info", "msg": "refreshed", "id": item["id"], "archived": fields["archived"]}))
 
 

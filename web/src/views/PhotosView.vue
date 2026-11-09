@@ -162,6 +162,7 @@ const summary = computed(() => {
   if (p.text) parts.push(`“${p.text}”`);
   if (p.year) parts.push(String(p.year));
   if (p.videos_only) parts.push("videos");
+  if (p.collection) parts.push(p.collection.toLowerCase());
   return [plural(items.value.length, "result"), ...parts].join(" · ");
 });
 </script>

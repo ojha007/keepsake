@@ -97,6 +97,31 @@ Change code or settings, then run `make deploy`. It rebuilds the web app and bot
 - **Archive bucket:** versioned, and the archiver can't delete from it.
 - **Where personal details live:** in your AWS account. Apple IDs and member emails are in DynamoDB; iCloud passwords and the WorkOS key are in SSM, encrypted.
 
+## Hiding and deleting photos
+
+- **Hide** (anyone in the family): the photo leaves the timeline, search, albums, the map, memories, media types and
+  shared links, for everyone, and goes to **Albums → Hidden**. Nothing is deleted; **Unhide** puts it back exactly as it was.
+- **Delete** (admins): the photo goes to **Albums → Recently Deleted** for 30 days (`TRASH_DAYS`), then is **erased for
+  good**: every version of its original, its previews, its search and face data, and its album and favourite links.
+  **Recover** puts it back; **Erase all now** doesn't wait.
+- Both offer **Undo** for a few seconds, work on one photo (viewer buttons, or the Delete key on a computer) or many
+  (Select), and are on the photo's viewer and the selection bar.
+- An erased photo never comes back: the archiver remembers it (`erased_at` in the ledger) and won't archive it again.
+  If **Free up iCloud space** is on, the next run also moves it to iCloud's Recently Deleted; otherwise it stays in
+  iCloud until you delete it on the phone.
+- Erasing is done by a separate Lambda, `keepsake-purge` (`./keepsake logs purge`), the only part of Keepsake allowed
+  to delete from the archive, and it only erases photos that are in Recently Deleted. It reads the `erase` queue;
+  the daily job queues a sweep.
+- Batches of more than 20 photos are hidden, deleted or recovered by the background worker (`./keepsake logs worker`):
+  the app updates at once, and the archive catches up within seconds.
+
+## Background jobs
+
+Slow work (big batches, deleting an album's links, merging people, storage counts, backfill) goes through the
+`keepsake-tasks.fifo` queue to the worker Lambda, in order per family. A job that fails is retried, then parked in a
+dead-letter queue, and you get an alert email; see `./keepsake logs worker` (or `purge` for erasing).
+- Deep Archive bills each original for at least 180 days, so erasing a photo sooner doesn't save that part.
+
 ## Sharing albums with a link
 
 **Album → Share** makes a link that works without signing in, for 1 day, 1 week, 30 days or 90 days. Whoever has the link sees only that album's photos and videos, with their dates, and can download them. People's names, places, cameras and the rest of your library stay private. The dialog shows how many times each link has been opened and lets you **Turn off** a link straight away. Deleting the album turns off all its links. Links are random 32-character codes, and search engines are asked not to index shared pages.

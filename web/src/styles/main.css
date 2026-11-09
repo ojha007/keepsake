@@ -88,3 +88,7 @@ a { color: var(--accent); }
 .page-enter-active, .page-leave-active { transition: opacity 0.16s ease; }
 .page-enter-from, .page-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .page-enter-active, .page-leave-active { transition: none; } }
+
+/* while photos are selected, toasts (e.g. Undo) sit above the selection bar */
+body:has(.selbar) .toasts { bottom: calc(var(--tabbar) + 96px); }
+@media (max-width: 520px) { body:has(.selbar) .toasts { bottom: calc(var(--tabbar) + 150px); } }

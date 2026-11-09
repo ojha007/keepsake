@@ -66,7 +66,7 @@ def stats(rows: dict[str, dict]) -> dict:
     for r in rows.values():
         files = r.get("files") or {}
         size = sum(int(f.get("size", 0)) for f in files.values())
-        if r.get("archived_at"):
+        if r.get("archived_at") and not r.get("erased_at"):  # erased: deleted in Keepsake for good
             out["assets"] += 1
             out["archived_files"] += len(files)
             out["archived_bytes"] += size

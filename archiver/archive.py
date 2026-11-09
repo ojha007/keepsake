@@ -20,6 +20,7 @@ Set ARCHIVER_ENGINE=icloudpd to use the previous icloudpd-based script instead.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -116,6 +117,19 @@ class Store:
         if self.size(key) != path.stat().st_size:
             raise Fail(EXIT_UPLOAD, f"verification failed for {key}: size in S3 doesn't match. Nothing was deleted.")
 
+    def put_json(self, key: str, data) -> bool:
+        """Small JSON file (STANDARD storage); skipped when S3 already has exactly this content."""
+        from botocore.exceptions import ClientError
+        body = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+        md5 = hashlib.md5(body).hexdigest()
+        try:
+            if self.s3.head_object(Bucket=self.cfg.archive_bucket, Key=key)["ETag"].strip('"') == md5:
+                return False
+        except ClientError:
+            pass
+        self.s3.put_object(Bucket=self.cfg.archive_bucket, Key=key, Body=body, ContentType="application/json")
+        return True
+
     # the saved iCloud session lives in the state bucket
     def pull_session(self, d: Path) -> None:
         prefix = f"cookies/{self.cfg.household}/{self.cfg.account}/"
@@ -178,6 +192,24 @@ class ArchiveIndex:
         if kind == "photo" or account_done >= PREVIEWS_VERSION or any(f"{r}.mp4" in self.videos for r in rels):
             return PREVIEWS_VERSION
         return 1
+
+
+IMAGE_EXT = {".heic", ".heif", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff", ".webp", ".dng"}
+
+
+def primary_rel(rels: list[str]) -> str:
+    """The file make_previews.py shows for an asset (same rule as its pick_primary): the edited photo, then a
+    non-HEIC one, then by name; a video's only file otherwise."""
+    images = [r for r in rels if os.path.splitext(r)[1].lower() in IMAGE_EXT]
+    if images:
+        return min(images, key=lambda r: ("-adjusted" not in os.path.splitext(os.path.basename(r))[0].lower(),
+                                             os.path.splitext(r)[1].lower() in {".heic", ".heif"}, os.path.basename(r)))
+    return rels[0]
+
+
+def item_id(prefix: str, rels: list[str]) -> str:
+    """The Keepsake item an asset's files became (make_previews.py names items after the primary file)."""
+    return hashlib.sha1(f"{prefix}/{primary_rel(rels)}".encode()).hexdigest()[:20]
 
 
 def plan_paths(asset, row: dict, taken: set[str]) -> dict[str, str]:
@@ -246,6 +278,7 @@ class Run:
         except Exception as e:  # noqa: BLE001
             raise Fail(EXIT_ICLOUD, f"couldn't list the iCloud library: {e}. Nothing was deleted.") from e
         log.info("iCloud has %s photos and videos", f"{len(assets):,}")
+        self.add_smart_tags(assets)
         self.rows = self.ledger.load(self.cfg.household, self.cfg.account)
         log.info("Checking what's already in the archive (%s in the ledger)", f"{len(self.rows):,}")
         self.progress("Checking what's already archived")
@@ -278,11 +311,43 @@ class Run:
         if adopted:
             log.info("Found %s photos and videos already archived earlier; recorded them in the ledger", f"{adopted:,}")
         self.flush()
+        self.save_tags(assets)
         return assets, index
+
+    # ---- Apple's media types (Panoramas, Screenshots, ...) for the app's collections
+    def add_smart_tags(self, assets) -> None:
+        smart = getattr(self.cloud, "smart_tags", None)
+        if smart is None:
+            return
+        self.progress("Reading Apple's media types")
+        try:
+            found = smart()
+        except Exception as e:  # noqa: BLE001 - nice to have
+            log.warning("couldn't read Apple's media types: %s", e)
+            return
+        for a in assets:
+            a.tags |= found.get(a.id, set())
+
+    def save_tags(self, assets) -> None:
+        """Media types of photos already in Keepsake, by item, for the indexer to file into collections
+        (photos archived from now on carry them in their own item file)."""
+        tags = {}
+        for a in assets:
+            row = self.rows.get(a.id) or {}
+            rels = [f["key"] for f in (row.get("files") or {}).values()] or list((row.get("paths") or {}).values())
+            if a.tags and rels and not row.get("erased_at"):
+                tags[item_id(self.cfg.prefix, rels)] = sorted(a.tags)
+        try:
+            if self.store.put_json(f"{self.cfg.prefix}/meta/apple.tags.json", {"v": 1, "items": tags}):
+                log.info("Saved Apple's media types for %s photos and videos", f"{len(tags):,}")
+        except Exception as e:  # noqa: BLE001
+            log.warning("couldn't save Apple's media types: %s", e)
 
     # ---- 4/5: archive (or preview) in batches
     def needs_work(self, a, recent: bool) -> bool:
         row = self.rows.get(a.id) or {}
+        if row.get("erased_at"):  # deleted in Keepsake for good: never archive or preview it again
+            return False
         if recent:
             return not row.get("archived_at") and (not row.get("recent_at") or row.get("previews_version", 0) < PREVIEWS_VERSION)
         files = row.get("files") or {}
@@ -361,8 +426,8 @@ class Run:
                 self.new_bytes += sum(u[0].stat().st_size for u in uploads)
             # previews
             self.progress(f"{label}: making previews and analysing photos")
-            for *_, got in ready:
-                groups.append([rel for (_, rel, _) in got.values()])
+            for a, _row, _paths, got in ready:
+                groups.append({"files": [rel for (_, rel, _) in got.values()], "tags": sorted(a.tags)})
             self.previews(staging, groups, recent)
             # ledger
             now = int(time.time())
@@ -415,7 +480,9 @@ class Run:
         for a in assets:
             row = self.rows.get(a.id) or {}
             files = row.get("files") or {}
-            if (self.is_old(a) and row.get("archived_at") and not row.get("deleted_at")
+            if row.get("erased_at") and not row.get("deleted_at"):  # deleted in Keepsake: remove it from iCloud too
+                candidates.append((a, row))
+            elif (self.is_old(a) and row.get("archived_at") and not row.get("deleted_at")
                     and all(v.kind in files and int(files[v.kind]["size"]) == v.size for v in a.versions)
                     and row.get("previews_version", 0) >= 1):
                 candidates.append((a, row))
@@ -425,7 +492,7 @@ class Run:
         deleted, errors = 0, 0
         for n, (a, row) in enumerate(candidates, 1):
             # check again right before deleting: every file still in S3 at the right size
-            if any(self.store.size(f"{self.cfg.prefix}/photos/{f['key']}") != int(f["size"]) for f in row["files"].values()):
+            if not row.get("erased_at") and any(self.store.size(f"{self.cfg.prefix}/photos/{f['key']}") != int(f["size"]) for f in row["files"].values()):
                 log.warning("not removing %s from iCloud: its archived copy didn't check out", a.filename)
                 continue
             try:

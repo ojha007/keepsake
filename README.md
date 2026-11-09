@@ -5,7 +5,9 @@
 - **Set up in the browser.** Sign in, name your family, connect each iCloud account (Apple ID + the 2FA code from your phone) and invite the family, all from the web app.
 - **Frees up iCloud.** Each month, photos older than a year are archived and checked. Only if you turn on **Free up iCloud space** are they then removed from iCloud.
 - **Costs a few dollars a year.** Originals go to S3 Glacier Deep Archive, about US$1 per TB per month.
-- **Search like you talk.** Search by people ("Grandma", "my son", "me") and by what's in the photo ("park", "birthday cake", "snow"), plus filters like 2019 and "videos".
+- **Search like you talk.** Search by people ("Grandma", "my son", "me") and by what's in the photo ("park", "birthday cake", "snow"), plus filters like 2019, "videos" and "selfies".
+- **Sorted like Apple's Photos.** Media types are filled in automatically: Videos, Selfies, Live Photos, Portraits, Panoramas, Slo-mo, Time-lapse, Bursts, Screenshots and RAW.
+- **Tidy up.** Hide photos you don't want to see (Albums → Hidden), or delete them: they wait 30 days in Recently Deleted, then are erased for good.
 - **Private by design.** The photo AI runs on open-source models inside your own account. Sign-in uses WorkOS AuthKit, which supports email + password, Google, Apple and passkeys.
 - **Ready to grow.** Every photo, person and setting belongs to a *household*. One switch (`open_signup`) lets a deployment host many families. See [docs/hosting.md](docs/hosting.md).
 
@@ -89,7 +91,7 @@ From the computer that runs Keepsake:
 |---|---|
 | `make deploy` | Apply code or settings changes |
 | `make status` | Web address, indexing health |
-| `./keepsake backfill` | After upgrading: put already-indexed photos on the map |
+| `./keepsake backfill` | After upgrading: put already-indexed photos on the map and into media types |
 | `make logs A=amir` / `make logs-indexer` / `make logs-api` | Follow logs |
 | `make test` | Run all tests (in Docker) |
 | `make help` | Everything else |

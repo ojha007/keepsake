@@ -106,6 +106,19 @@ def query_all(**kw) -> list[dict]:
         kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
 
 
+def set_fields(pk: str, sk: str, **fields) -> None:
+    """SET these attributes on one row (names are escaped, so reserved words like "name" are fine)."""
+    table().update_item(Key={"pk": pk, "sk": sk}, UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
+                        ExpressionAttributeNames={f"#{k}": k for k in fields},
+                        ExpressionAttributeValues=to_dynamo({f":{k}": v for k, v in fields.items()}))
+
+
+def add_count(pk: str, sk: str, n: int, attr: str = "count") -> None:
+    """Add n (may be negative) to a counter attribute."""
+    table().update_item(Key={"pk": pk, "sk": sk}, UpdateExpression="ADD #c :n",
+                        ExpressionAttributeNames={"#c": attr}, ExpressionAttributeValues={":n": n})
+
+
 def household_prefix(hid: str, account_id: str) -> str:
     """S3 prefix for one iCloud account's archive."""
     return f"households/{hid}/{account_id}"
@@ -167,11 +180,7 @@ def get_account(hid: str, aid: str) -> dict | None:
 
 
 def update_account(hid: str, aid: str, **fields) -> None:
-    names = {f"#{k}": k for k in fields}
-    values = {f":{k}": v for k, v in fields.items()}
-    table().update_item(Key={"pk": f"HH#{hid}", "sk": f"ACCOUNT#{aid}"},
-                        UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
-                        ExpressionAttributeNames=names, ExpressionAttributeValues=to_dynamo(values))
+    set_fields(f"HH#{hid}", f"ACCOUNT#{aid}", **fields)
 
 
 def password_param(hid: str, aid: str) -> str:

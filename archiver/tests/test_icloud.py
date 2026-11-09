@@ -48,6 +48,34 @@ def test_video_and_plain_photo():
     assert p.kind == "photo" and [x.kind for x in p.versions] == ["original"]
 
 
+def test_apple_media_types_on_the_record():
+    pm = rec("M4", "CPLMaster", {"filenameEnc": enc("IMG_9.PNG"), "itemType": "public.png", "resOriginalFileType": "public.png",
+                                 "resOriginalRes": res(900, "https://x/s")})
+    shot = icloud.to_asset(PhotoAsset(None, pm, rec("A4", "CPLAsset", {"assetDate": 1600000000000, "assetSubtypeV2": 3})))
+    burst = icloud.to_asset(PhotoAsset(None, pm, rec("A5", "CPLAsset", {"assetDate": 1600000000000, "burstId": "B-1"})))
+    plain = icloud.to_asset(PhotoAsset(None, pm, rec("A6", "CPLAsset", {"assetDate": 1600000000000, "assetSubtypeV2": 0})))
+    assert (shot.tags, burst.tags, plain.tags) == ({"screenshots"}, {"bursts"}, set())
+
+
+def test_smart_albums_become_media_types():
+    class Album(list):
+        pass
+
+    class P:
+        def __init__(self, i):
+            self.id = i
+
+    class Albums:
+        def find(self, name):
+            if name == "Slo-mo":
+                raise RuntimeError("Apple said no")
+            return {"Panoramas": Album([P("A1")]), "Screenshots": Album([P("A1"), P("A2")])}.get(name)
+
+    c = icloud.ICloud("a", "b", "/tmp")
+    c.api = type("Api", (), {"photos": type("Ph", (), {"albums": Albums()})()})()
+    assert c.smart_tags() == {"A1": {"panoramas", "screenshots"}, "A2": {"screenshots"}}
+
+
 def test_apple_refusals_become_messages(monkeypatch, tmp_path):
     import pyicloud
     from pyicloud import exceptions as x

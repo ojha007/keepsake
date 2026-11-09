@@ -4,19 +4,23 @@
 // Swipe or arrow keys to move, swipe down (phones) or Esc to close, double-tap/double-click to zoom, drag to pan.
 // Controls fade out while you look and come back on a tap or mouse move. Details live in the ⓘ panel.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { api } from "../lib/api.js";
-import { formatBytes, formatDuration, formatLongDate, formatTime } from "../lib/format.js";
-import { accountName, toast, toastError } from "../lib/session.js";
+import { formatBytes, formatDate, formatDuration, formatLongDate, formatTime } from "../lib/format.js";
+import { eraseItems, moveItems } from "../lib/library.js";
+import { accountName, session, toast, toastError } from "../lib/session.js";
 import AlbumPicker from "./AlbumPicker.vue";
 
 const props = defineProps({
   items: { type: Array, required: true },
   index: { type: Number, required: true },
   albumId: { type: String, default: null }, // set when viewing inside an album
+  place: { type: String, default: "library" }, // library | hidden | deleted (the list it was opened from)
+  manage: { type: Boolean, default: true },    // offer Hide / Delete
 });
 const emit = defineEmits(["close", "go", "removed"]);
 const router = useRouter();
+const route = useRoute();
 
 const item = computed(() => props.items[props.index]);
 const detail = ref(null);
@@ -71,6 +75,20 @@ async function toggleFav() {
     toastError(err);
   }
 }
+// hide / unhide / delete / recover / erase: the photo leaves this list and the viewer moves on to the next one
+const place = computed(() => detail.value?.place || props.place);
+async function leaveTo() {
+  const i = props.index;
+  const next = props.items[i + 1] || props.items[i - 1];
+  if (next) await router.replace({ query: { ...route.query, photo: next.id } });
+  else emit("close");
+}
+async function act(kind) {
+  const id = item.value.id;
+  if (await moveItems(kind, props.items, [item.value], leaveTo)) cache.delete(id); // its place changed
+}
+const erase = () => eraseItems(props.items, [item.value], leaveTo);
+
 async function removeFromAlbum() {
   try {
     await api.removeFromAlbum(props.albumId, item.value.id);
@@ -293,6 +311,7 @@ function onKey(e) {
   else if (e.key === "ArrowRight") slide(1);
   else if (e.key === "f") toggleFav();
   else if (e.key === "i") showInfo.value = !showInfo.value;
+  else if ((e.key === "Delete" || e.key === "Backspace") && props.manage && session.admin && place.value !== "deleted") act("delete");
   else return;
   wake();
 }
@@ -341,7 +360,8 @@ onBeforeUnmount(() => {
         <svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg>
       </button>
       <div class="title">
-        <b>{{ formatLongDate(item.taken_at) }}</b>
+        <b class="long">{{ formatLongDate(item.taken_at) }}</b>
+        <b class="short">{{ formatDate(item.taken_at) }}</b>
         <span>{{ formatTime(item.taken_at) }} · {{ kind }}<template v-if="items.length > 1"> · {{ index + 1 }} of {{ items.length }}</template></span>
       </div>
       <div class="tools">
@@ -354,6 +374,28 @@ onBeforeUnmount(() => {
             <path d="M20 8v12a1 1 0 0 1-1 1H7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
             <path d="M10 9v6M7 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
         </button>
+        <template v-if="manage">
+          <button v-if="place === 'library'" class="round" title="Hide" aria-label="Hide" @click="act('hide')">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3 4M6.6 6.6C4.2 8 2.6 10.3 2 12c1 2.5 5 7 10 7a9.8 9.8 0 0 0 4.4-1M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+          </button>
+          <button v-else-if="place === 'hidden'" class="round" title="Unhide" aria-label="Unhide" @click="act('unhide')">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+              <path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+          </button>
+          <button v-else class="round" title="Recover" aria-label="Recover" @click="act('recover')">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" /><path d="M4 4v4.6h4.6" /></svg>
+          </button>
+          <button v-if="session.admin && place !== 'deleted'" class="round" title="Delete (Del)" aria-label="Delete" @click="act('delete')">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>
+          </button>
+          <button v-else-if="place === 'deleted'" class="round danger" title="Erase for good" aria-label="Erase for good" @click="erase">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3M10 11l4 6M14 11l-4 6" /></svg>
+          </button>
+        </template>
         <button class="round" :class="{ on: showInfo }" :aria-pressed="showInfo" title="Details (I)" aria-label="Details" @click="showInfo = !showInfo">
           <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
             <path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" /></svg>
@@ -389,6 +431,13 @@ onBeforeUnmount(() => {
           <a :href="`https://maps.google.com/?q=${detail.gps.lat},${detail.gps.lon}`" target="_blank" rel="noopener">Open in Maps ↗</a></dd></div>
         <div v-if="item.w && item.h"><dt>Size</dt><dd>{{ item.w }} × {{ item.h }}</dd></div>
       </dl>
+
+      <section v-if="detail?.collections?.length" class="block">
+        <h3>Media type</h3>
+        <div class="chips">
+          <RouterLink v-for="c in detail.collections" :key="c.id" class="chip" :to="`/collections/${c.id}`">{{ c.name }}</RouterLink>
+        </div>
+      </section>
 
       <section v-if="named.length || unnamed" class="block">
         <h3>People</h3>
@@ -466,10 +515,17 @@ video { width: 100%; height: 100%; object-fit: contain; background: transparent;
 .title b { font-family: var(--font-display); font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .title span { font-size: 12px; color: rgba(242, 237, 232, 0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: flex; gap: 6px; }
+.title .short { display: none; }
+@media (max-width: 480px) { /* six buttons on a phone: smaller, and a short date */
+  .tools { gap: 2px; }
+  .tools .round { width: 36px; height: 36px; }
+  .title .long { display: none; }
+  .title .short { display: block; }
+}
 .round { width: 40px; height: 40px; border-radius: 50%; border: 0; display: grid; place-items: center; color: #f2ede8;
   background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); cursor: pointer; transition: background 0.15s; }
 .round:hover { background: rgba(255, 255, 255, 0.2); }
-.round.on { color: #ff8f7a; }
+.round.on, .round.danger { color: #ff8f7a; }
 .round:focus-visible, .nav:focus-visible, .frame:focus-visible { outline: 2px solid #f0956e; outline-offset: 2px; }
 
 .nav { position: absolute; top: 50%; margin-top: -28px; width: 48px; height: 56px; border: 0; border-radius: 14px; display: grid; place-items: center;

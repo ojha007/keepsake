@@ -21,11 +21,16 @@ os.environ.update(AWS_DEFAULT_REGION="ap-southeast-2", AWS_REGION="ap-southeast-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import api  # noqa: E402
+import background  # noqa: E402
+import routes.accounts  # noqa: E402
 import auth  # noqa: E402
 import indexer  # noqa: E402
 import jobs  # noqa: E402
+import purge  # noqa: E402
 import query  # noqa: E402
 import store  # noqa: E402
+from services import cards, links, maintenance  # noqa: E402
+from web.router import Access, router  # noqa: E402
 
 VOCAB = ["park", "beach", "snow", "birthday"]
 FACE = {name: [1.0 if j == i else 0.0 for j in range(8)] for i, name in enumerate(["amir", "son", "partner", "stranger"])}
@@ -42,6 +47,10 @@ class FakeVectors:
     def put_vectors(self, indexName, vectors, **_):
         for x in vectors:
             self.idx.setdefault(indexName, {})[x["key"]] = (x["data"]["float32"], x.get("metadata", {}))
+
+    def delete_vectors(self, indexName, keys, **_):
+        for k in keys:
+            self.idx.get(indexName, {}).pop(k, None)
 
     def get_vectors(self, indexName, keys, **_):
         v = self.idx.get(indexName, {})
@@ -93,9 +102,19 @@ class FakeLogs:
         return {"events": [{"timestamp": 1700000000000 + i * 1000, "message": m} for i, m in enumerate(self.streams[logStreamName])]}
 
 
-class FakeLambda:
-    def invoke(self, Payload, **_):
-        api.handler(json.loads(Payload), None)
+class FakeSqs:
+    """Runs queued work straight away: the tasks queue -> background jobs, the erase queue -> purge."""
+    def __init__(self):
+        self.sent = []
+
+    def send_message(self, QueueUrl, MessageBody, **kw):
+        self.sent.append((QueueUrl, json.loads(MessageBody), kw))
+        if "erase" in QueueUrl:
+            purge.handler({"Records": [{"messageId": "m", "body": MessageBody}]})
+        else:
+            assert kw.get("MessageGroupId") and kw.get("MessageDeduplicationId")  # FIFO
+            background.run(json.loads(MessageBody))
+        return {"MessageId": "m"}
 
 
 class FakeWorkOS:
@@ -131,12 +150,14 @@ def env(monkeypatch):
         store.client.cache_clear()
         store.table.cache_clear()
         auth._api_key = None
-        fakes = {"s3vectors": FakeVectors(), "lambda": FakeLambda(), "ecs": FakeEcs(), "sns": FakeSns(), "logs": FakeLogs()}
+        fakes = {"s3vectors": FakeVectors(), "ecs": FakeEcs(), "sns": FakeSns(), "logs": FakeLogs(), "sqs": FakeSqs()}
         real = store.client
 
         def client(name):
             return fakes[name] if name in fakes else real(name)
-        for mod in (store, indexer, api):
+        monkeypatch.setenv("TASKS_QUEUE_URL", "https://sqs/keepsake-tasks.fifo")
+        monkeypatch.setenv("ERASE_QUEUE_URL", "https://sqs/keepsake-erase")
+        for mod in (store, indexer):
             monkeypatch.setattr(mod, "client", client)
         fakes["workos"] = FakeWorkOS()
         monkeypatch.setattr(auth, "workos", fakes["workos"])
@@ -166,7 +187,7 @@ def sign_in(fakes, email):
     return r["headers"]["location"], sid
 
 
-def add_item(i, hid, account, taken, scene, faces="", gps=None, archived=True, video=False):
+def add_item(i, hid, account, taken, scene, faces="", gps=None, archived=True, video=False, **extra):
     s3 = boto3.client("s3")
     item_id = f"{i:020x}"
     base = f"households/{hid}/{account}"
@@ -181,7 +202,7 @@ def add_item(i, hid, account, taken, scene, faces="", gps=None, archived=True, v
             "files": [{"key": f"{base}/photos/{rel}", "size": 4}], "preview": f"{base}/previews/{rel}.jpg",
             "thumb": f"{base}/thumbs/{rel}.jpg", "embedding": vec_for(scene),
             "faces": [{"box": {"left": 0.1 * k, "top": 0.1, "width": 0.2, "height": 0.25}, "score": 0.9, "embedding": FACE[w]}
-                      for k, w in enumerate(x for x in faces.split(",") if x)]}
+                      for k, w in enumerate(x for x in faces.split(",") if x)], **extra}
     key = f"{base}/items/{item_id}.item.json"
     s3.put_object(Bucket="archive", Key=key, Body=json.dumps(item).encode())
     msg = {"messageId": str(i), "body": json.dumps({"Records": [{"s3": {"object": {"key": key}}}]})}
@@ -190,6 +211,13 @@ def add_item(i, hid, account, taken, scene, faces="", gps=None, archived=True, v
 
 
 # ---------- tests ----------
+def test_parse_media_types():
+    assert query.parse("selfies 2021", [], None).collection == "selfies"
+    assert query.parse("my screenshots", [], None).collection == "screenshots"
+    assert query.parse("slow motion videos", [], None).collection == "slomo"
+    assert query.parse("live music", [], None).collection is None
+
+
 def test_parse():
     people = [{"id": "p1", "name": "Aarav", "aliases": ["son", "my son"], "me_for": []},
               {"id": "p2", "name": "Amir", "aliases": [], "me_for": ["amir@x.com"]}]
@@ -307,7 +335,7 @@ def test_sign_in_expiry_warning(env, monkeypatch):
 
 
 def test_activity_log(env, monkeypatch):
-    monkeypatch.setattr(api, "ARCHIVER_LOG_GROUP", "/ecs/keepsake-archiver")
+    monkeypatch.setattr(routes.accounts, "ARCHIVER_LOG_GROUP", "/ecs/keepsake-archiver")
     _, sid = sign_in(env, "owner@x.com")
     call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
     st, act, _ = call("GET", "/api/accounts/amir/activity", sid=sid)  # link task not started logging yet
@@ -471,16 +499,16 @@ def test_library_features(env):
     # backfill adds older items to the map index
     store.table().update_item(Key={"pk": f"ITEM#{b}", "sk": "META"}, UpdateExpression="SET gps = :g",
                               ExpressionAttributeValues=store.to_dynamo({":g": {"lat": 1.5, "lon": 2.5}}))
-    assert api.backfill()["updated"] == 1
+    assert maintenance.backfill()["updated"] == 1
     assert len(call("GET", "/api/map", sid=sid)[1]["points"]) == 2
 
 
 def test_thumbnail_focus():
     box = lambda left, top, w, h: {"box": {"left": left, "top": top, "width": w, "height": h}}  # noqa: E731
-    assert api._focus({"faces": []}) is None
-    assert api._focus({"faces": [box(0.1, 0.2, 0.2, 0.2)]}) == [0.2, 0.3]
+    assert cards.focus({"faces": []}) is None
+    assert cards.focus({"faces": [box(0.1, 0.2, 0.2, 0.2)]}) == [0.2, 0.3]
     # two people side by side: between them; a tiny face in the background is ignored
-    assert api._focus({"faces": [box(0.1, 0.2, 0.2, 0.2), box(0.6, 0.2, 0.2, 0.2), box(0.95, 0.9, 0.02, 0.02)]}) == [0.45, 0.3]
+    assert cards.focus({"faces": [box(0.1, 0.2, 0.2, 0.2), box(0.6, 0.2, 0.2, 0.2), box(0.95, 0.9, 0.02, 0.02)]}) == [0.45, 0.3]
 
 
 def test_several_photos_at_once(env):
@@ -601,6 +629,158 @@ def test_timeline_months(env):
     assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2021-12", 1], ["2019-04", 3]]}
 
 
+def index_key(key, n=900):
+    msg = {"messageId": str(n), "body": json.dumps({"Records": [{"s3": {"object": {"key": key}}}]})}
+    assert indexer.handler({"Records": [msg]}, None) == {"batchItemFailures": []}
+
+
+def test_media_types(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("POST", "/api/accounts", body={"name": "Partner", "apple_id": "p@icloud.com", "password": "y"}, sid=sid)
+    video = add_item(51, "home", "amir", "2020-01-02T10:00:00Z", "beach", type="video", tags=["slomo"])
+    live = add_item(52, "home", "amir", "2020-02-02T10:00:00Z", "park", type="live")
+    selfie = add_item(53, "home", "partner", "2021-03-02T10:00:00Z", "park", tags=["selfies"])
+    pano = add_item(54, "home", "amir", "2021-04-02T10:00:00Z", "mountain", width=1600, height=420)
+    plain = add_item(55, "home", "amir", "2022-05-02T10:00:00Z", "park")
+    add_item(56, "elsewhere", "zed", "2022-05-02T10:00:00Z", "park", tags=["selfies"])
+
+    cols = call("GET", "/api/collections", sid=sid)[1]["collections"]
+    assert [(c["id"], c["count"]) for c in cols] == [("videos", 1), ("selfies", 1), ("live", 1), ("panoramas", 1), ("slomo", 1)]
+    assert all(c["cover_url"] for c in cols)
+    assert [c["id"] for c in call("GET", "/api/collections", {"account": "partner"}, sid=sid)[1]["collections"]] == ["selfies"]
+    st, d, _ = call("GET", "/api/collections/selfies", sid=sid)
+    assert st == 200 and d["collection"]["name"] == "Selfies" and [i["id"] for i in d["items"]] == [selfie]
+    assert call("GET", "/api/collections/nonsense", sid=sid)[0] == 404
+    assert [c["name"] for c in call("GET", f"/api/items/{video}", sid=sid)[1]["collections"]] == ["Videos", "Slo-mo"]
+
+    # Apple's media types for photos already in Keepsake (written by the archiver), applied without re-indexing
+    key = "households/home/amir/meta/apple.tags.json"
+    tags = {plain: ["screenshots"], pano: ["panoramas"], selfie: ["bursts"]}  # selfie is Partner's: ignored here
+    boto3.client("s3").put_object(Bucket="archive", Key=key, Body=json.dumps({"v": 1, "items": tags}).encode())
+    index_key(key)
+    index_key(key)  # delivered twice: counted once
+    counts = {c["id"]: c["count"] for c in call("GET", "/api/collections", sid=sid)[1]["collections"]}
+    assert counts == {"videos": 1, "selfies": 1, "live": 1, "panoramas": 1, "slomo": 1, "screenshots": 1}
+    assert [i["id"] for i in call("GET", "/api/collections/screenshots", sid=sid)[1]["items"]] == [plain]
+
+    # search understands media types
+    st, r, _ = call("GET", "/api/search", {"q": "selfies 2021"}, sid=sid)
+    assert [i["id"] for i in r["items"]] == [selfie] and r["parsed"]["collection"] == "Selfies"
+    assert [i["id"] for i in call("GET", "/api/search", {"q": "live photos"}, sid=sid)[1]["items"]] == [live]
+    assert call("GET", "/api/search", {"q": "selfies 2019"}, sid=sid)[1]["items"] == []
+
+    # backfill files older items and repairs the counts
+    store.table().put_item(Item={"pk": "COLLS#home", "sk": "amir#raw", "count": 7})
+    store.table().update_item(Key={"pk": f"ITEM#{plain}", "sk": "META"}, UpdateExpression="REMOVE collections")
+    api.handler({"job": "backfill"}, None)
+    counts2 = {c["id"]: c["count"] for c in call("GET", "/api/collections", sid=sid)[1]["collections"]}
+    assert counts2 == counts
+
+    # a tags file can't touch another household's photos
+    bad = "households/home/amir/meta/apple.tags.json"
+    boto3.client("s3").put_object(Bucket="archive", Key=bad, Body=json.dumps({"items": {f"{56:020x}": ["raw"]}}).encode())
+    index_key(bad)
+    assert "raw" not in (store.get_item(f"{56:020x}").get("collections") or [])
+
+
+def ids_of(path, sid, qs=None):
+    st, d, _ = call("GET", path, qs, sid=sid)
+    assert st == 200, d
+    return [i["id"] for i in d["items"]]
+
+
+def test_hide_and_recover_photos(env, monkeypatch):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("POST", "/api/members", body={"email": "kid@x.com", "role": "member"}, sid=sid)
+    _, kid = sign_in(env, "kid@x.com")
+    a = add_item(61, "home", "amir", "2020-01-02T10:00:00Z", "beach", gps={"lat": -37.8, "lon": 144.9}, type="video")
+    b = add_item(62, "home", "amir", "2020-01-03T10:00:00Z", "beach")
+    album = call("POST", "/api/albums", body={"name": "Trip", "item_ids": [a, b]}, sid=sid)[1]["id"]
+
+    # hiding (anyone in the family): gone from the timeline, months, media types, map, albums and search
+    assert call("POST", "/api/items/hide", body={"item_ids": [a]}, sid=kid)[1]["changed"] == 1
+    assert ids_of("/api/timeline", sid) == [b]
+    assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2020-01", 1]]}
+    assert "videos" not in {c["id"] for c in call("GET", "/api/collections", sid=sid)[1]["collections"]}
+    assert call("GET", "/api/map", sid=sid)[1]["points"] == []
+    assert ids_of(f"/api/albums/{album}", sid) == [b]
+    assert ids_of("/api/search", sid, {"q": "beach"}) == [b]
+    assert ids_of("/api/hidden", sid) == [a]
+    assert call("GET", "/api/places", sid=sid)[1] == {"hidden": 1, "deleted": 0}
+    assert call("GET", f"/api/items/{a}", sid=sid)[1]["place"] == "hidden"
+    # ...and back, exactly as it was
+    call("POST", "/api/items/hide", body={"item_ids": [a], "hidden": False}, sid=kid)
+    assert ids_of("/api/timeline", sid) == [b, a]
+    assert ids_of(f"/api/albums/{album}", sid) == [b, a]
+    assert len(call("GET", "/api/map", sid=sid)[1]["points"]) == 1
+    assert {c["id"] for c in call("GET", "/api/collections", sid=sid)[1]["collections"]} == {"videos"}
+
+    # deleting is for admins; it goes to Recently Deleted and can be recovered
+    assert call("POST", "/api/items/trash", body={"item_ids": [a]}, sid=kid)[0] == 403
+    assert call("POST", "/api/items/trash", body={"item_ids": [a]}, sid=sid)[1] == {"changed": 1, "days": 30}
+    assert ids_of("/api/timeline", sid) == [b]
+    trash = call("GET", "/api/trash", sid=sid)[1]
+    assert [i["id"] for i in trash["items"]] == [a] and trash["items"][0]["days_left"] == 30
+    call("POST", "/api/items/untrash", body={"item_ids": [a]}, sid=sid)
+    assert ids_of("/api/timeline", sid) == [b, a]
+    # a hidden photo that's deleted and recovered goes back to Hidden
+    call("POST", "/api/items/hide", body={"item_ids": [b]}, sid=sid)
+    call("POST", "/api/items/trash", body={"item_ids": [b]}, sid=sid)
+    call("POST", "/api/items/untrash", body={"item_ids": [b]}, sid=sid)
+    assert ids_of("/api/hidden", sid) == [b]
+    # another household can't touch these
+    _, other = sign_in(env, "stranger@y.com")
+    if other:
+        assert call("POST", "/api/items/hide", body={"item_ids": [a]}, sid=other)[1]["changed"] == 0
+
+
+def test_recently_deleted_is_erased_for_good(env, monkeypatch):
+    s3 = boto3.client("s3")
+    s3.put_bucket_versioning(Bucket="archive", VersioningConfiguration={"Status": "Enabled"})
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    a = add_item(71, "home", "amir", "2020-01-02T10:00:00Z", "beach", faces="amir")
+    b = add_item(72, "home", "amir", "2020-01-03T10:00:00Z", "beach")
+    keep = add_item(73, "home", "amir", "2020-01-04T10:00:00Z", "park")
+    album = call("POST", "/api/albums", body={"name": "Trip", "item_ids": [a, keep]}, sid=sid)[1]["id"]
+    call("PUT", f"/api/items/{a}/favorite", sid=sid)
+    store.table().put_item(Item={"pk": "ASSET#home#amir", "sk": "APPLE-A", "files": {"original": {"key": "2020/01/IMG_71.HEIC", "size": 4}},
+                                 "archived_at": 1})
+    item_a = store.get_item(a)
+    s3.put_object(Bucket="archive", Key=item_a["primary"], Body=b"orig v2")  # a second version of the original
+
+    call("POST", "/api/items/trash", body={"item_ids": [a, b]}, sid=sid)
+    # the daily job only erases what's been deleted for 30 days
+    api.handler({"job": "daily"}, None)
+    assert len(ids_of("/api/trash", sid)) == 2
+    store.table().update_item(Key={"pk": f"ITEM#{b}", "sk": "META"}, UpdateExpression="SET trashed_at = :t",
+                              ExpressionAttributeValues={":t": 1})
+    api.handler({"job": "daily"}, None)
+    assert ids_of("/api/trash", sid) == [a]
+    # emptying now (an admin): a is erased too, every version of every file
+    assert call("POST", "/api/trash/empty", body={}, sid=sid)[0] == 200
+    assert ids_of("/api/trash", sid) == []
+    left = s3.list_object_versions(Bucket="archive", Prefix="households/home/amir/")
+    names = {v["Key"] for v in left.get("Versions", []) + left.get("DeleteMarkers", [])}
+    assert not any("IMG_71" in n or "IMG_72" in n or a in n or b in n for n in names)
+    assert any("IMG_73" in n for n in names)
+    assert a not in env["s3vectors"].idx.get("photos", {})
+    assert ids_of(f"/api/albums/{album}", sid) == [keep]
+    assert call("GET", f"/api/albums/{album}", sid=sid)[1]["album"]["count"] == 1
+    assert ids_of("/api/favorites", sid) == []
+    assert call("GET", f"/api/items/{a}", sid=sid)[0] == 404
+    assert store.get("ASSET#home#amir", "APPLE-A").get("erased_at")
+    # the archiver uploading its item file again doesn't bring it back
+    add_item(71, "home", "amir", "2020-01-02T10:00:00Z", "beach")
+    assert ids_of("/api/timeline", sid) == [keep]
+    assert call("GET", "/api/timeline/months", sid=sid)[1] == {"months": [["2020-01", 1]]}
+    # only photos in Recently Deleted can ever be erased
+    assert purge.handler({"household": "home", "item_ids": [keep], "now": True}, None) == {"erased": 0}
+    assert ids_of("/api/timeline", sid) == [keep]
+
+
 def test_photos_through_cloudfront_with_household_cookies(env, monkeypatch):
     import base64 as b64
 
@@ -650,6 +830,105 @@ def test_sign_in_only_returns_to_this_site():
 
 
 def test_download_names_cannot_break_the_header(env):
-    url = api._signed("households/home/amir/photos/2019/07/x.HEIC", 'evil"\r\nX-Injected: 1\\.HEIC')
+    url = links.signed("households/home/amir/photos/2019/07/x.HEIC", 'evil"\r\nX-Injected: 1\\.HEIC')
     disposition = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["response-content-disposition"][0]
     assert disposition == 'attachment; filename="evil___X-Injected: 1_.HEIC"'
+
+
+# ---------- every route goes through the middleware ----------
+SAMPLE = {"item": "0" * 20, "album": "0" * 12, "person": "0" * 12, "account": "amir", "email": "x@y.com",
+          "token": "t" * 24, "collection": "videos"}
+PUBLIC = {("GET", "/api/auth/login"), ("GET", "/api/auth/callback"), ("POST", "/api/auth/logout"),
+          ("GET", "/api/public/shares/{token}")}
+
+
+def sample_path(path):
+    import re
+    return re.sub(r"\{(\w+)\}", lambda m: SAMPLE[m.group(1)], path)
+
+
+def test_only_sign_in_and_share_links_are_public():
+    assert {(r.method, r.path) for r in router.routes if r.access is Access.PUBLIC} == PUBLIC
+
+
+def test_every_other_route_needs_a_signed_in_member(env):
+    _, member = sign_in(env, "owner@x.com")
+    call("POST", "/api/members", body={"email": "kid@x.com", "role": "member"}, sid=member)
+    _, kid = sign_in(env, "kid@x.com")
+    checked = 0
+    for r in router.routes:
+        if r.access is Access.PUBLIC:
+            continue
+        path = sample_path(r.path)
+        st, body, _ = call(r.method, path, body={})
+        assert st == 401, f"{r.method} {r.path} answered {st} without a session"
+        st, _, _ = call(r.method, path, body={}, sid="forged-session-id")
+        assert st == 401, f"{r.method} {r.path} accepted a made-up session"
+        if r.access is Access.ADMIN:
+            st, _, _ = call(r.method, path, body={}, sid=kid)
+            assert st == 403, f"{r.method} {r.path} let a non-admin in ({st})"
+        checked += 1
+    assert checked >= 50
+
+
+def test_changes_need_the_csrf_header_even_before_sign_in(env):
+    _, sid = sign_in(env, "owner@x.com")
+    for r in router.routes:
+        if r.method != "GET":
+            st, _, _ = call(r.method, sample_path(r.path), body={}, sid=sid, csrf=False)
+            assert st == 403, f"{r.method} {r.path} skipped the CSRF check"
+
+
+def test_unknown_routes_and_bad_bodies(env):
+    _, sid = sign_in(env, "owner@x.com")
+    assert call("GET", "/api/nope", sid=sid)[0] == 404
+    assert call("DELETE", "/api/me", sid=sid)[0] == 405
+    ev = {"requestContext": {"http": {"method": "PATCH"}}, "rawPath": "/api/household", "headers": {"x-keepsake": "1"},
+          "cookies": [f"__Host-keepsake={sid}"], "body": "{not json"}
+    r = api.handler(ev, None)
+    assert r["statusCode"] == 400 and r["headers"]["x-content-type-options"] == "nosniff"
+
+
+def test_routes_must_declare_access():
+    from web.router import Router
+    with pytest.raises(TypeError):
+        Router().get("/api/x", access="member")
+    with pytest.raises(ValueError):
+        Router().get("/api/x/{nope}", access=Access.MEMBER)(lambda req: None)
+
+
+def test_big_batches_and_slow_work_go_through_the_queue(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    ids = [add_item(800 + i, "home", "amir", f"2021-01-{i + 1:02d}T10:00:00Z", "park") for i in range(25)]
+    env["sqs"].sent.clear()
+    r = call("POST", "/api/items/hide", body={"item_ids": ids}, sid=sid)[1]
+    assert r["queued"] is True
+    (queue, job, kw), = env["sqs"].sent
+    assert queue.endswith(".fifo") and job == {"job": "move_photos", "household": "home", "item_ids": ids, "action": "hide"}
+    assert kw["MessageGroupId"] == "home"  # one family's jobs run in order
+    assert call("GET", "/api/places", sid=sid)[1]["hidden"] == 25  # the (fake) worker has run it
+    # a few photos are moved straight away
+    env["sqs"].sent.clear()
+    assert call("POST", "/api/items/hide", body={"item_ids": ids[:2], "hidden": False}, sid=sid)[1] == {"changed": 2, "days": 30}
+    assert env["sqs"].sent == []
+    # erasing is only ever queued for the purge Lambda
+    call("POST", "/api/items/trash", body={"item_ids": ids[:1]}, sid=sid)
+    call("POST", "/api/trash/empty", body={}, sid=sid)
+    assert [q for q, *_ in env["sqs"].sent] == ["https://sqs/keepsake-erase"]
+
+
+def test_worker_retries_a_failed_job_and_what_follows_it(env, monkeypatch):
+    import worker
+    seen = []
+
+    def flaky(job):
+        seen.append(job["n"])
+        if job["n"] == 2:
+            raise RuntimeError("boom")
+    monkeypatch.setitem(background.JOBS, "flaky", flaky)
+    recs = [{"messageId": f"m{n}", "body": json.dumps({"job": "flaky", "n": n})} for n in (1, 2, 3)]
+    assert worker.handler({"Records": recs}) == {"batchItemFailures": [{"itemIdentifier": "m2"}, {"itemIdentifier": "m3"}]}
+    assert seen == [1, 2]  # 3 waits behind 2, in order
+    with pytest.raises(ValueError):
+        background.run({"job": "nope"})
