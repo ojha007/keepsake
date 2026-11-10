@@ -115,6 +115,17 @@ variable "monthly_budget_usd" {
   default     = 10
 }
 
+variable "archiver_vcpus" {
+  description = "CPUs for each archive run (2, 4, 8 or 16). Previews and photo analysis use one CPU each, so more CPUs finish a big library proportionally sooner; you pay per second, so a run costs about the same either way."
+  type        = number
+  default     = 8
+
+  validation {
+    condition     = contains([2, 4, 8, 16], var.archiver_vcpus)
+    error_message = "archiver_vcpus must be 2, 4, 8 or 16."
+  }
+}
+
 variable "archiver_engine" {
   description = "How the archiver talks to iCloud: pyicloud (asset-by-asset, with the archive ledger) or icloudpd (the previous script, kept as a fallback for one release)."
   type        = string

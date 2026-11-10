@@ -92,7 +92,9 @@ class Store:
         import boto3
         from boto3.s3.transfer import TransferConfig
         self.cfg = cfg
-        self.s3 = boto3.client("s3", region_name=cfg.region)
+        from botocore.config import Config as BotoConfig
+        # enough connections for the parallel uploads (4 originals x 8 parts, 16 previews), so none are thrown away
+        self.s3 = boto3.client("s3", region_name=cfg.region, config=BotoConfig(max_pool_connections=64))
         self.tc = TransferConfig(multipart_threshold=64 << 20, multipart_chunksize=64 << 20, max_concurrency=8)
 
     def list(self, prefix: str) -> dict[str, int]:
@@ -107,6 +109,14 @@ class Store:
         from botocore.exceptions import ClientError
         try:
             return self.s3.head_object(Bucket=self.cfg.archive_bucket, Key=key)["ContentLength"]
+        except ClientError:
+            return None
+
+    def asset_of(self, key: str) -> str | None:
+        """The Apple asset ID an archived original was uploaded for (recorded on upload since the ledger)."""
+        from botocore.exceptions import ClientError
+        try:
+            return self.s3.head_object(Bucket=self.cfg.archive_bucket, Key=key).get("Metadata", {}).get("icloud-asset")
         except ClientError:
             return None
 
@@ -162,13 +172,16 @@ def norm_stem(name: str) -> str:
 
 
 class ArchiveIndex:
-    """The archive's existing files (photos/), to adopt assets icloudpd archived and to avoid name clashes."""
+    """The archive's existing files (photos/), to adopt assets icloudpd archived and to avoid name clashes.
+
+    Every file name (rel path under photos/) belongs to one asset: `owner` maps names to the Apple asset ID using
+    them, from the ledger and as assets are planned, so two assets can never be given the same name."""
 
     def __init__(self, photos: dict[str, int], previews: set[str], videos: set[str] = frozenset()):
         self.photos = photos
         self.previews = previews  # "<rel>.jpg" names under previews/
         self.videos = videos      # "<rel>.mp4" names under videos/ (playable copies, added in previews version 2)
-        self.claimed: set[str] = set()
+        self.owner: dict[str, str] = {}
         self.by_stem: dict[tuple[str, str], list[str]] = {}
         for rel in photos:
             month, _, name = rel.rpartition("/")
@@ -177,9 +190,18 @@ class ArchiveIndex:
     def find(self, month: str, name: str, size: int, alt_name: str = "") -> str | None:
         for stem in dict.fromkeys([norm_stem(name), norm_stem(alt_name) if alt_name else ""]):
             for rel in self.by_stem.get((month, stem), []):
-                if rel not in self.claimed and self.photos[rel] == size:
+                if rel not in self.owner and self.photos[rel] == size:
                     return rel
         return None
+
+    def free_for(self, rel: str, aid: str) -> bool:
+        """Can this asset use this name? Not if another asset has it, or it's an archived file nobody claimed."""
+        owner = self.owner.get(rel)
+        return owner == aid or (owner is None and rel not in self.photos)
+
+    def claim(self, rels, aid: str) -> None:
+        for rel in rels:
+            self.owner[rel] = aid
 
     def has_preview(self, rels) -> bool:
         return any(f"{r}.jpg" in self.previews for r in rels)
@@ -212,20 +234,25 @@ def item_id(prefix: str, rels: list[str]) -> str:
     return hashlib.sha1(f"{prefix}/{primary_rel(rels)}".encode()).hexdigest()[:20]
 
 
-def plan_paths(asset, row: dict, taken: set[str]) -> dict[str, str]:
-    """Where each of the asset's files goes (rel path under photos/). Kept on the ledger row so a photo previewed
-    while recent ends up at the same place (and the same Keepsake item) when it's archived later."""
-    planned = dict(row.get("paths") or {})
+def plan_paths(asset, row: dict, index: ArchiveIndex) -> dict[str, str]:
+    """Where each of the asset's files goes (rel path under photos/), and claim those names for it. Kept on the ledger
+    row so a photo previewed while recent ends up at the same place (and the same Keepsake item) when it's archived.
+    Files already archived keep their place; a name another asset has (two photos called IMG_0001.HEIC in one month,
+    or a video and a Live Photo's video sharing a name) gets the asset ID added."""
     files = row.get("files") or {}
-    want = {v.kind: f"{asset.month}/{v.name}" for v in asset.versions}
-    out = {k: files[k]["key"] if k in files else planned.get(k) for k in want}
-    if all(out.values()):
-        return out
-    fresh = {k: rel for k, rel in want.items() if not out.get(k)}
-    if any(rel in taken for rel in fresh.values()):  # a different photo already has that name: add the asset ID
+    planned = row.get("paths") or {}
+    out: dict[str, str] = {}
+    for v in asset.versions:
+        if v.kind in files:
+            out[v.kind] = files[v.kind]["key"]
+        elif planned.get(v.kind) and index.free_for(planned[v.kind], asset.id):
+            out[v.kind] = planned[v.kind]
+    fresh = {v.kind: f"{asset.month}/{v.name}" for v in asset.versions if v.kind not in out}
+    if any(not index.free_for(rel, asset.id) for rel in fresh.values()):
         tag = re.sub(r"[^A-Za-z0-9]", "", asset.id)[:8] or "x"
         fresh = {k: f"{asset.month}/{_tagged(os.path.basename(rel), tag)}" for k, rel in fresh.items()}
     out.update(fresh)
+    index.claim(out.values(), asset.id)
     return out
 
 
@@ -286,10 +313,7 @@ class Run:
         previews = set(self.store.list(f"{self.cfg.prefix}/previews/"))
         videos = set(self.store.list(f"{self.cfg.prefix}/videos/"))
         index = ArchiveIndex(photos, previews, videos)
-        for row in self.rows.values():
-            for f in (row.get("files") or {}).values():
-                index.claimed.add(f["key"])
-            index.claimed.update((row.get("paths") or {}).values())
+        self.claim_ledger(index)
         adopted = 0
         for a in assets:
             row = self.rows.get(a.id)
@@ -299,7 +323,7 @@ class Run:
             for v in a.versions:
                 rel = index.find(a.month, v.name, v.size, alt_name=a.filename)
                 if rel:
-                    index.claimed.add(rel)
+                    index.claim([rel], a.id)
                     files[v.kind] = {"key": rel, "size": v.size}
             if "original" in files:
                 row = {**(row or {}), "sk": a.id, "filename": a.filename, "created": a.created.isoformat(), "kind": a.kind,
@@ -313,6 +337,51 @@ class Run:
         self.flush()
         self.save_tags(assets)
         return assets, index
+
+    def claim_ledger(self, index: ArchiveIndex) -> None:
+        """Claim every name the ledger uses. Before November 2026, two assets downloaded in the same batch could be
+        given the same name (and one file overwrote the other): find those, keep the name for the asset whose file
+        is really there (the archive records each original's asset ID), and send the others back to be downloaded
+        again under their own names. All of them get fresh previews."""
+        users: dict[str, list[tuple[str, str]]] = {}
+        for aid in sorted(self.rows):
+            row = self.rows[aid]
+            uses = {**{k: rel for k, rel in (row.get("paths") or {}).items()},
+                    **{k: f["key"] for k, f in (row.get("files") or {}).items()}}
+            for kind, rel in uses.items():
+                users.setdefault(rel, []).append((aid, kind))
+        clashes = {rel: who for rel, who in users.items() if len({aid for aid, _ in who}) > 1}
+        for rel, who in users.items():
+            if rel not in clashes:
+                index.claim([rel], who[0][0])
+        if not clashes:
+            return
+        log.warning("%s file names were used by more than one photo; fixing them", len(clashes))
+        for rel, who in clashes.items():
+            keeper = self.store.asset_of(f"{self.cfg.prefix}/photos/{rel}") if rel in index.photos else None
+            if keeper not in {aid for aid, _ in who}:
+                keeper = next((aid for aid, kind in who if self._size(aid, kind) == index.photos.get(rel)), None)
+            if keeper:
+                index.claim([rel], keeper)
+            for aid, kind in who:
+                row = dict(self.rows[aid])
+                if aid != keeper and row.get("deleted_at") and kind in (row.get("files") or {}):
+                    log.error("%s (%s) was removed from iCloud, but another photo with the same name overwrote its "
+                              "archived copy. Recover it from iCloud's Recently Deleted (kept 30 days) and the next run "
+                              "archives it.", row.get("filename", aid), (row.get("created") or "")[:10])
+                    self.failed.append(aid)
+                if aid != keeper:
+                    row["files"] = {k: f for k, f in (row.get("files") or {}).items() if k != kind}
+                    row["paths"] = {k: r for k, r in (row.get("paths") or {}).items() if k != kind}
+                row.pop("recent_at", None)
+                row["previews_version"] = 0
+                self.rows[aid] = row
+                self.touch(row)
+        self.flush()
+
+    def _size(self, aid: str, kind: str) -> int | None:
+        f = (self.rows[aid].get("files") or {}).get(kind)
+        return int(f["size"]) if f else None
 
     # ---- Apple's media types (Panoramas, Screenshots, ...) for the app's collections
     def add_smart_tags(self, assets) -> None:
@@ -378,9 +447,7 @@ class Run:
             # download
             self.progress(f"{label}: downloading from iCloud")
 
-            def fetch(a, staging=staging):
-                row = self.rows.get(a.id) or {"sk": a.id}
-                paths = plan_paths(a, row, index.claimed | set(index.photos))
+            def fetch(a, row, paths, staging=staging):
                 got = {}
                 for v in a.versions:
                     got[v.kind] = (v, paths[v.kind], self.cloud.download(v, str(staging / paths[v.kind]),
@@ -392,8 +459,14 @@ class Run:
             for start in range(0, len(batch), LINK_CHUNK):
                 chunk = batch[start:start + LINK_CHUNK]
                 self.cloud.refresh(chunk)
+                # names are decided (and claimed) one asset at a time, before any download starts, so two photos
+                # with the same name never download into the same file
+                plans = []
+                for a in chunk:
+                    row = self.rows.get(a.id) or {"sk": a.id}
+                    plans.append((a, row, plan_paths(a, row, index)))
                 with ThreadPoolExecutor(max_workers=3) as pool:
-                    for a, fut in zip(chunk, [pool.submit(fetch, a) for a in chunk], strict=True):
+                    for a, fut in zip(chunk, [pool.submit(fetch, *plan) for plan in plans], strict=True):
                         n += 1
                         try:
                             ready.append(fut.result())
@@ -406,8 +479,6 @@ class Run:
                 raise Fail(EXIT_ICLOUD, f"downloads from iCloud failed in {label} (see the log). Nothing was deleted.")
             if not ready:
                 continue
-            for _a, _row, paths, _got in ready:
-                index.claimed.update(paths.values())
             # upload originals (not for recent photos: they stay in iCloud until they're old enough)
             if not recent:
                 self.progress(f"{label}: uploading to the archive")

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -425,3 +426,63 @@ def test_photos_erased_in_keepsake_never_come_back(aws, monkeypatch):
     assert cloud.deleted == []  # "Free up iCloud space" is off: left in iCloud
     run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
     assert sorted(cloud.deleted) == ["A1", "R1"]  # on: removed from iCloud too, recent or not
+
+
+def holder(rel):
+    """(asset ID, size) of an archived original (Deep Archive can't be read back in the test, so its metadata)."""
+    h = boto3.client("s3").head_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{rel}")
+    return h["Metadata"].get("icloud-asset"), h["ContentLength"]
+
+
+def test_photos_with_the_same_name_never_share_a_file(aws, monkeypatch):
+    d = days_ago(800)
+    month = d.strftime("%Y/%m")
+    # three different photos called IMG_7.HEIC in one month, plus a video whose name is a Live Photo video's name
+    same = [make_asset(f"S{i}", "IMG_7.HEIC", d + timedelta(minutes=i), size=100 + i) for i in range(3)]
+    live = make_asset("L1", "IMG_8.JPG", d, "live", 200, live=50)            # its video: IMG_8.MOV
+    video = make_asset("V1", "IMG_8.MOV", d + timedelta(hours=1), "video", 300)
+    cloud = FakeCloud([*same, live, video])
+    code, _st, _ = run(aws, cloud, monkeypatch)
+    assert code == 0
+    rows = ledger.load(HH, ACC)
+    keys = [f["key"] for r in rows.values() for f in r["files"].values()]
+    assert len(keys) == len(set(keys)) == 6  # every file has its own name
+    for aid in ("S0", "S1", "S2", "V1"):
+        f = rows[aid]["files"]["original"]
+        assert holder(f["key"]) == (aid, f["size"])  # and holds its own photo
+    assert holder(rows["L1"]["files"]["live"]["key"]) == ("L1", 50)
+    assert f"{month}/IMG_7.HEIC" in keys  # the first keeps the plain name
+
+
+def test_names_shared_by_mistake_are_repaired(aws, monkeypatch):
+    """Ledgers written before the fix: two assets recorded with the same name."""
+    d = days_ago(800)
+    month = d.strftime("%Y/%m")
+    a = make_asset("A1", "IMG_9.HEIC", d, size=111)
+    b = make_asset("B1", "IMG_9.HEIC", d + timedelta(minutes=1), size=222)
+    r1 = make_asset("R1", "IMG_5.HEIC", days_ago(10), size=10)   # recent: previews only
+    r2 = make_asset("R2", "IMG_5.HEIC", days_ago(9), size=20)
+    rel, rrel = f"{month}/IMG_9.HEIC", f"{days_ago(10).strftime('%Y/%m')}/IMG_5.HEIC"
+    # B's file was the one uploaded last, so it's what's in the archive
+    boto3.client("s3").put_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{rel}", Body=content("B1", "original", 222),
+                                  Metadata={"icloud-asset": "B1"})
+    now = int(time.time())
+    ledger.save(HH, ACC, [
+        {"sk": "A1", "files": {"original": {"key": rel, "size": 111}}, "paths": {"original": rel}, "archived_at": now, "previews_version": 2},
+        {"sk": "B1", "files": {"original": {"key": rel, "size": 222}}, "paths": {"original": rel}, "archived_at": now, "previews_version": 2},
+        {"sk": "R1", "paths": {"original": rrel}, "recent_at": now, "previews_version": 2},
+        {"sk": "R2", "paths": {"original": rrel}, "recent_at": now, "previews_version": 2},
+    ])
+    cloud = FakeCloud([a, b, r1, r2])
+    code, _st, made = run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
+    assert code == 0
+    rows = ledger.load(HH, ACC)
+    assert rows["B1"]["files"]["original"]["key"] == rel                    # B keeps the name: its photo is there
+    assert rows["A1"]["files"]["original"]["key"] != rel                    # A was archived again under its own
+    assert holder(rows["A1"]["files"]["original"]["key"]) == ("A1", 111)
+    assert holder(rel) == ("B1", 222)
+    assert rows["R1"]["paths"]["original"] != rows["R2"]["paths"]["original"]
+    redone = {g[0] for g, _recent in made}
+    assert {rows[x]["paths"]["original"] for x in ("A1", "B1", "R1", "R2")} <= redone  # all get fresh previews
+    # and only then may they leave iCloud: both old ones did, neither recent one
+    assert sorted(cloud.deleted) == ["A1", "B1"]

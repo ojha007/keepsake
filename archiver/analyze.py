@@ -29,8 +29,31 @@ _embedder = None
 _faces = None
 
 
+def _one_thread_per_model() -> None:
+    """Previews run one worker process per CPU, so each model should use one thread: by default ONNX Runtime gives
+    every model a thread per CPU, and with several workers they all fight over the same CPUs."""
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return
+    if getattr(ort.InferenceSession, "_keepsake_one_thread", False):
+        return
+    real_init = ort.InferenceSession.__init__
+
+    def init(self, path_or_bytes, sess_options=None, providers=None, provider_options=None, **kw):
+        if sess_options is None:
+            sess_options = ort.SessionOptions()
+            sess_options.intra_op_num_threads = 1
+            sess_options.inter_op_num_threads = 1
+        real_init(self, path_or_bytes, sess_options, providers, provider_options, **kw)
+
+    ort.InferenceSession.__init__ = init
+    ort.InferenceSession._keepsake_one_thread = True
+
+
 def _load() -> None:
     global _embedder, _faces
+    _one_thread_per_model()
     if _embedder is None:
         from fastembed import ImageEmbedding
 

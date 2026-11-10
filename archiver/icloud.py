@@ -12,10 +12,12 @@ the asset record; panoramas, slo-mo and time-lapse from Apple's smart albums (se
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -253,18 +255,21 @@ class ICloud:
                 except Exception as e:  # noqa: BLE001
                     log.warning("couldn't refresh the link for %s: %s", v.name, e)
             h, n = hashlib.sha256(), 0
+            part = f"{dest}.{os.getpid()}-{threading.get_ident()}.part"  # this download's own temp file
             try:
-                with open(dest + ".part", "wb") as f:
+                with open(part, "wb") as f:
                     for chunk in self._chunks(v.url):
                         f.write(chunk)
                         h.update(chunk)
                         n += len(chunk)
                 if v.size and n != v.size:
                     raise OSError(f"got {n} bytes, Apple said {v.size}")
-                os.replace(dest + ".part", dest)
+                os.replace(part, dest)
                 return h.hexdigest()
             except Exception as e:  # noqa: BLE001
                 last = e
+                with contextlib.suppress(OSError):
+                    os.remove(part)
                 log.warning("download of %s failed (try %d of %d): %s", v.name, i + 1, attempts, e)
                 time.sleep(min(60, 3 * 2 ** i))
         raise OSError(f"couldn't download {v.name}: {last}")

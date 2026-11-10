@@ -172,8 +172,8 @@ resource "aws_ecs_task_definition" "archiver" {
   family                   = "${local.name}-archiver"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 2048 # 2 vCPU: previews + photo analysis run in parallel
-  memory                   = 8192 # each worker holds the scene + face models (~1 GB)
+  cpu                      = var.archiver_vcpus * 1024            # one preview + analysis worker per CPU
+  memory                   = max(8192, var.archiver_vcpus * 2048) # each worker holds the scene + face models (~1.5 GB)
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
 

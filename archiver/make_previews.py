@@ -177,7 +177,8 @@ def video_preview(src: Path, dest: Path, live: bool) -> bool:
     box = "720:720" if live else "1280:720"
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-t", str(MAX_VIDEO_SECONDS),
            "-map", "0:v:0", "-vf", f"scale={box}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+           "-threads", "2"]  # one worker per CPU already: don't let each encode grab them all
     cmd += ["-an"] if live else ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k"]
     r = subprocess.run([*cmd, str(dest)], capture_output=True, timeout=3600)
     if r.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:

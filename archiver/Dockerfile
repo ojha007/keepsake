@@ -34,7 +34,8 @@ RUN pip install --no-cache-dir "boto3==1.43.114" "pillow==12.3.0" "pillow-heif==
 # Bake model weights into the image (scene: jina-clip-v1, faces: InsightFace buffalo_l)
 ENV MODELS_DIR=/opt/models EMBED_MODEL=jinaai/jina-clip-v1
 COPY fetch_models.py /tmp/fetch_models.py
-RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py
+# readable by the archiver user (the Hugging Face cache writes some files owner-only, which logged warnings)
+RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py && chmod -R a+rX /opt/models
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --create-home --uid 1000 archiver
