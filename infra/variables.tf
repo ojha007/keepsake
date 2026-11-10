@@ -61,7 +61,7 @@ variable "schedule_timezone" {
 variable "ephemeral_storage_gib" {
   description = "Scratch disk for each run (21-200 GiB). Must hold one run's worth of photos."
   type        = number
-  default     = 200
+  default     = 60 # one batch (BATCH_GB, 5 GB) plus its previews, with plenty to spare; above 20 GiB is billed
 
   validation {
     condition     = var.ephemeral_storage_gib >= 21 && var.ephemeral_storage_gib <= 200
@@ -124,6 +124,12 @@ variable "archiver_vcpus" {
     condition     = contains([2, 4, 8, 16], var.archiver_vcpus)
     error_message = "archiver_vcpus must be 2, 4, 8 or 16."
   }
+}
+
+variable "archiver_spot" {
+  description = "Run archive runs on Fargate Spot: spare AWS capacity at a large discount. AWS can take it back with two minutes' warning; the run saves its progress and starts again by itself."
+  type        = bool
+  default     = true
 }
 
 variable "archiver_engine" {

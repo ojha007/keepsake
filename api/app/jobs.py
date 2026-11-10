@@ -4,7 +4,12 @@
   archive  the normal monthly run: download, verify, previews, (optionally) delete from iCloud
 
 `dispatch` is invoked by the monthly EventBridge schedule and starts an archive run for every linked
-account in every household. `check_sessions` runs daily and emails a warning before Apple's sign-in for an
+account in every household.
+
+Archive runs use Fargate Spot (ARCHIVER_SPOT): spare AWS capacity at a large discount, which AWS can take back
+with two minutes' warning. The archiver saves its progress when that happens (like ./keepsake stop), and
+`resume_interrupted` starts it again; after SPOT_TRIES interruptions in a row it carries on with regular capacity.
+Connecting an account (2FA) always uses regular capacity, so it's never interrupted while you type the code. `check_sessions` runs daily and emails a warning before Apple's sign-in for an
 account runs out (Apple asks for a new 2FA code about every 2 months).
 """
 from __future__ import annotations
@@ -22,10 +27,15 @@ DEFAULT_KEEP_DAYS = int(os.environ.get("DEFAULT_KEEP_DAYS", "365"))
 ALERTS_TOPIC = os.environ.get("ALERTS_TOPIC", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
 WARN_DAYS = int(os.environ.get("SESSION_WARN_DAYS", "7"))
+SPOT = os.environ.get("ARCHIVER_SPOT", "false") == "true"
+SPOT_TRIES = 3
 
 
-def start(account: dict, mode: str) -> str:
-    """Start an archiver task for this account. Returns the task ARN."""
+def start(account: dict, mode: str, spot: bool | None = None) -> str:
+    """Start an archiver task for this account. Returns the task ARN. Archive runs use Spot unless told not to."""
+    use_spot = (SPOT and mode == "archive") if spot is None else spot
+    capacity = ({"capacityProviderStrategy": [{"capacityProvider": "FARGATE_SPOT", "weight": 1}]} if use_spot
+                else {"launchType": "FARGATE"})
     env = {
         "MODE": mode,
         "HOUSEHOLD_ID": account["household"],
@@ -39,7 +49,7 @@ def start(account: dict, mode: str) -> str:
         "UPGRADE_THROUGH": account.get("upgrade_through", ""),
     }
     r = store.client("ecs").run_task(
-        cluster=CLUSTER, taskDefinition=TASK_DEFINITION, launchType="FARGATE", count=1,
+        cluster=CLUSTER, taskDefinition=TASK_DEFINITION, count=1, **capacity,
         networkConfiguration={"awsvpcConfiguration": {"subnets": SUBNETS, "securityGroups": [SECURITY_GROUP],
                                                       "assignPublicIp": "ENABLED"}},
         overrides={"containerOverrides": [{"name": "archiver", "environment": [{"name": k, "value": v} for k, v in env.items()]}]},
@@ -59,13 +69,31 @@ def dispatch(_event=None, _context=None) -> dict:
             continue
         try:
             arn = start(acc, "archive")
-            store.update_account(acc["household"], acc["id"], last_run={"state": "starting", "started": store.now(), "task": arn})
+            store.update_account(acc["household"], acc["id"], spot_interruptions=0,
+                                 last_run={"state": "starting", "started": store.now(), "task": arn})
             started.append(f"{acc['household']}/{acc['id']}")
         except Exception as e:  # noqa: BLE001 - one bad account must not stop the others
             print(json.dumps({"level": "error", "msg": "start failed", "account": acc["id"], "error": str(e)}))
             skipped.append(f"{acc['household']}/{acc['id']}:error")
     print(json.dumps({"level": "info", "msg": "monthly dispatch", "started": started, "skipped": skipped}))
     return {"started": started, "skipped": skipped}
+
+
+def resume_interrupted(job: dict) -> dict:
+    """AWS took back the Spot capacity a run was using (EventBridge passes the task). The run saved its progress;
+    start it again where it left off."""
+    task = job.get("task", "")
+    for acc in store.all_accounts():
+        if (acc.get("last_run") or {}).get("task") != task:
+            continue
+        n = int(acc.get("spot_interruptions") or 0) + 1
+        spot = n < SPOT_TRIES
+        arn = start(acc, "archive", spot=spot)
+        store.update_account(acc["household"], acc["id"], spot_interruptions=n if spot else 0,
+                             last_run={"state": "starting", "started": store.now(), "task": arn, "resumed": n})
+        print(json.dumps({"level": "info", "msg": "resumed after Spot interruption", "account": acc["id"], "spot": spot}))
+        return {"resumed": acc["id"], "spot": spot}
+    return {"resumed": None}
 
 
 def check_sessions(_event=None, _context=None) -> dict:

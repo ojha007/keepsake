@@ -115,6 +115,16 @@ Change code or settings, then run `make deploy`. It rebuilds the web app and bot
 - Batches of more than 20 photos are hidden, deleted or recovered by the background worker (`./keepsake logs worker`):
   the app updates at once, and the archive catches up within seconds.
 
+## Keeping costs down
+
+- **Spot runs (default):** archive runs use Fargate Spot. When AWS reclaims the capacity, the run saves its progress
+  (like `make stop`), no alert email is sent, and it starts again by itself; after three interruptions in a row it
+  carries on with regular capacity. Connecting an account always uses regular capacity. Off: `archiver_spot = false`.
+- **CPUs (`archiver_vcpus`, default 8):** previews and analysis use one CPU each, so more CPUs finish sooner for about
+  the same total cost. Lower it if you'd rather runs take longer than spend a few cents more on idle CPU while downloading.
+- **Scratch disk (`ephemeral_storage_gib`, default 60):** one batch at a time; anything above 20 GiB is billed per hour.
+- **The real saving:** after photos are archived and freed, downgrade the iCloud+ plan on each phone.
+
 ## Background jobs
 
 Slow work (big batches, deleting an album's links, merging people, storage counts, backfill) goes through the

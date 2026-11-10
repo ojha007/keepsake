@@ -75,7 +75,9 @@ class FakeEcs:
         self.stopped = set()
 
     def run_task(self, **kw):
+        assert ("launchType" in kw) != ("capacityProviderStrategy" in kw)  # ECS takes one or the other
         self.calls.append({e["name"]: e["value"] for e in kw["overrides"]["containerOverrides"][0]["environment"]})
+        self.capacity = kw.get("capacityProviderStrategy", [{"capacityProvider": kw.get("launchType")}])[0]["capacityProvider"]
         return {"tasks": [{"taskArn": f"arn:task/{len(self.calls)}"}], "failures": []}
 
     def describe_tasks(self, cluster, tasks):
@@ -932,3 +934,29 @@ def test_worker_retries_a_failed_job_and_what_follows_it(env, monkeypatch):
     assert seen == [1, 2]  # 3 waits behind 2, in order
     with pytest.raises(ValueError):
         background.run({"job": "nope"})
+
+
+def test_archive_runs_use_spot_and_resume_when_interrupted(env, monkeypatch):
+    monkeypatch.setattr(jobs, "SPOT", True)
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    ecs = env["ecs"]
+    assert ecs.capacity == "FARGATE"  # connecting (2FA) never runs on Spot
+    store.update_account("home", "amir", status="linked")
+    call("POST", "/api/accounts/amir/run", sid=sid)
+    assert ecs.capacity == "FARGATE_SPOT"
+    task = store.get_account("home", "amir")["last_run"]["task"]
+
+    # AWS takes the capacity back: EventBridge calls the API Lambda, which starts the run again
+    for n in (1, 2):
+        assert api.handler({"job": "resume_interrupted", "task": task}, None) == {"resumed": "amir", "spot": True}
+        acc = store.get_account("home", "amir")
+        assert ecs.capacity == "FARGATE_SPOT" and acc["spot_interruptions"] == n and acc["last_run"]["task"] != task
+        task = acc["last_run"]["task"]
+    # the third time in a row it carries on with regular capacity
+    assert api.handler({"job": "resume_interrupted", "task": task}, None) == {"resumed": "amir", "spot": False}
+    assert ecs.capacity == "FARGATE" and store.get_account("home", "amir")["spot_interruptions"] == 0
+    # an old task (or someone else's) starts nothing
+    n_calls = len(ecs.calls)
+    assert api.handler({"job": "resume_interrupted", "task": "arn:task/elsewhere"}, None) == {"resumed": None}
+    assert len(ecs.calls) == n_calls

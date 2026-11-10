@@ -19,8 +19,8 @@ resource "aws_ecr_lifecycle_policy" "archiver" {
   policy = jsonencode({
     rules = [{
       rulePriority = 1
-      description  = "Keep the last 3 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 3 }
+      description  = "Keep the last 2 images (the current one, and one to roll back to)"
+      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 2 }
       action       = { type = "expire" }
     }]
   })
@@ -165,7 +165,45 @@ resource "aws_ecs_cluster" "this" {
 
 resource "aws_cloudwatch_log_group" "this" {
   name              = local.log_group
-  retention_in_days = 90
+  retention_in_days = 30
+}
+
+# Regular and Spot capacity for archiver runs (Spot is used when var.archiver_spot)
+resource "aws_ecs_cluster_capacity_providers" "this" {
+  cluster_name       = aws_ecs_cluster.this.name
+  capacity_providers = ["FARGATE", "FARGATE_SPOT"]
+}
+
+# When AWS takes Spot capacity back, start the run again (it saved its progress)
+resource "aws_cloudwatch_event_rule" "spot_interrupted" {
+  name        = "${local.name}-spot-interrupted"
+  description = "An archive run on Fargate Spot was interrupted"
+  event_pattern = jsonencode({
+    source        = ["aws.ecs"]
+    "detail-type" = ["ECS Task State Change"]
+    detail = {
+      clusterArn    = [aws_ecs_cluster.this.arn]
+      lastStatus    = ["STOPPED"]
+      stoppedReason = [{ prefix = "Your Spot Task was interrupted" }]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "spot_interrupted" {
+  rule = aws_cloudwatch_event_rule.spot_interrupted.name
+  arn  = aws_lambda_function.api.arn
+  input_transformer {
+    input_paths    = { task = "$.detail.taskArn" }
+    input_template = "{\"job\": \"resume_interrupted\", \"task\": \"<task>\"}"
+  }
+}
+
+resource "aws_lambda_permission" "spot_interrupted" {
+  statement_id  = "spot-interrupted"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.spot_interrupted.arn
 }
 
 resource "aws_ecs_task_definition" "archiver" {

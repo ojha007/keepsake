@@ -47,8 +47,9 @@ resource "aws_cloudwatch_event_rule" "task_failed" {
     detail = {
       clusterArn = [aws_ecs_cluster.this.arn]
       lastStatus = ["STOPPED"]
-      # a run you stopped yourself with ./keepsake stop (make stop) isn't a failure: no email
-      stoppedReason = [{ "anything-but" = { prefix = "Stopped with ./keepsake stop" } }]
+      # not failures, so no email: a run you stopped yourself (./keepsake stop), or Spot capacity AWS took back
+      # (that run starts again by itself)
+      stoppedReason = [{ "anything-but" = { prefix = ["Stopped with ./keepsake stop", "Your Spot Task was interrupted"] } }]
       "$or" = [
         { containers = { exitCode = [{ "anything-but" = 0 }] } },
         { stopCode = ["TaskFailedToStart"] }

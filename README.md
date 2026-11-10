@@ -107,10 +107,12 @@ Approximate costs for a family with 50,000 photos (~200 GB) in Sydney:
 | Originals in Deep Archive | ~US$3 upload requests | ~US$0.40 |
 | Previews (S3 Standard, ~20 GB) | | ~US$0.50 |
 | Video previews (720p, ~5 MB a minute of video) | | ~US$0.12 per 1,000 minutes of video |
-| Archiver runs + photo analysis (Fargate) | ~US$1–2 for the first big run | cents |
+| Archiver runs + photo analysis (Fargate Spot) | ~US$1–2 for the first big run | cents |
 | Web app, API, search, database | | cents, mostly free tier |
 | WorkOS sign-in | | free up to 1 million users |
 | Getting an original back | ~US$0.02/GB + ~US$0.11/GB download | |
+
+Archive runs use **Fargate Spot**, spare AWS capacity at a large discount. If AWS takes it back mid-run, the run saves its progress and starts again by itself (after three interruptions in a row it finishes on regular capacity). Turn it off with `archiver_spot = false`. The biggest saving is usually elsewhere: once your old photos are archived and freed, **move to a smaller iCloud+ plan**.
 
 A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terraform.tfvars`) emails you at 85% of actual spend and when the forecast goes over.
 

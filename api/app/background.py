@@ -20,6 +20,7 @@ def daily(job: dict) -> dict:
 JOBS: dict[str, Callable[[dict], object]] = {
     "dispatch": jobs.dispatch,                 # monthly: one archive run per linked account
     "check_sessions": jobs.check_sessions,
+    "resume_interrupted": jobs.resume_interrupted,  # a Spot run was interrupted (EventBridge)
     "daily": daily,
     "storage_stats": maintenance.storage_stats,
     "backfill": maintenance.backfill,

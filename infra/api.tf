@@ -120,6 +120,7 @@ locals {
     DEFAULT_KEEP_DAYS    = tostring(var.keep_days)
     ALERTS_TOPIC         = aws_sns_topic.alerts.arn
     ARCHIVER_LOG_GROUP   = aws_cloudwatch_log_group.this.name
+    ARCHIVER_SPOT        = tostring(var.archiver_spot)
     TASKS_QUEUE_URL      = aws_sqs_queue.tasks.url
     ERASE_QUEUE_URL      = aws_sqs_queue.erase.url
     TRASH_DAYS           = "30"
