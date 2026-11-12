@@ -16,7 +16,7 @@ const items = [
 
 describe("PhotoGrid", () => {
   it("shows month headings, video badges, and opens the right photo", async () => {
-    const w = mount(PhotoGrid, { props: { items, byMonth: true } });
+    const w = mount(PhotoGrid, { props: { items, groupBy: "month" } });
     expect(w.findAll("h3").length).toBe(2);
     expect(w.find(".badge").text()).toContain("1:15");
     await w.findAll(".tile")[1].trigger("click");

@@ -47,7 +47,7 @@ export const api = {
   renameHousehold: (name) => request("/api/household", { method: "PATCH", body: { name } }),
 
   timeline: ({ account, before, after } = {}) => request(`/api/timeline${qs({ account, before, after })}`),
-  timelineMonths: (account) => request(`/api/timeline/months${qs({ account })}`),
+  timelineMonths: (account, covers = false) => request(`/api/timeline/months${qs({ account, covers: covers ? 1 : undefined })}`),
   search: ({ q, account }) => request(`/api/search${qs({ q, account })}`),
   item: (id) => request(`/api/items/${id}`),
   restore: (id) => request(`/api/items/${id}/restore`, { method: "POST" }),

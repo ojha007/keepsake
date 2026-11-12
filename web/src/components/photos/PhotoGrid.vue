@@ -5,13 +5,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import SelectionBar from "@/components/photos/SelectionBar.vue";
 import Icon from "@/components/ui/Icon.vue";
-import { formatDate, formatDuration, formatLongDate, formatTime, groupByMonth } from "@/lib/format.js";
+import { formatDate, formatDuration, formatLongDate, formatTime, groupItems, plural } from "@/lib/format.js";
 import { accountName } from "@/lib/session.js";
 import { cropPosition, gridLayout, ratio } from "@/lib/layout.js";
 
 const props = defineProps({
   items: { type: Array, required: true },
-  byMonth: { type: Boolean, default: false },
+  groupBy: { type: String, default: "none" }, // "month" or "day": headings that stay at the top while scrolling
   loading: { type: Boolean, default: false },
   hasMore: { type: Boolean, default: false },
   selectable: { type: Boolean, default: true },
@@ -21,9 +21,7 @@ const props = defineProps({
 });
 const emit = defineEmits(["open", "more", "removed", "unfavourited"]);
 
-const groups = computed(() =>
-  props.byMonth ? groupByMonth(props.items) : [{ key: "all", label: "", entries: props.items.map((item, index) => ({ item, index })) }],
-);
+const groups = computed(() => groupItems(props.items, props.groupBy));
 
 // ---- selection ----
 const selecting = ref(false);
@@ -136,7 +134,8 @@ function onRemoved(ids) {
   </div>
   <div class="grid" :class="[gridLayout, { selecting }]">
     <template v-for="g in groups" :key="g.key">
-      <h3 v-if="g.label" class="month" :data-month="g.key">{{ g.label }}</h3>
+      <h3 v-if="g.label" class="month" :class="groupBy" :data-month="g.month">{{ g.label }}
+        <span v-if="groupBy === 'day'" class="count">{{ plural(g.entries.length, "photo") }}</span></h3>
       <div v-for="{ item, index } in g.entries" :key="item.id" class="cell" :class="{ on: selected.has(item.id) }"
         :style="gridLayout === 'whole' ? { '--r': ratio(item) } : null">
         <button class="tile" type="button" :aria-label="label(item)" :aria-pressed="selecting ? selected.has(item.id) : undefined"
@@ -213,6 +212,8 @@ function onRemoved(ids) {
   position: sticky; top: calc(55px + max(10px, env(safe-area-inset-top))); z-index: 4; /* just under the header */
   background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .month:first-child { margin-top: 2px; }
+.month.day { font-size: 15px; display: flex; align-items: baseline; gap: 8px; }
+.month .count { font-family: var(--font-body, inherit); font-size: 12px; font-weight: 600; color: var(--muted); }
 .cell { position: relative; }
 .tile { position: absolute; inset: 0; padding: 0; border: 0; overflow: hidden; border-radius: 6px;
   /* a soft shimmer until the photo arrives */

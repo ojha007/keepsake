@@ -960,3 +960,27 @@ def test_archive_runs_use_spot_and_resume_when_interrupted(env, monkeypatch):
     n_calls = len(ecs.calls)
     assert api.handler({"job": "resume_interrupted", "task": "arn:task/elsewhere"}, None) == {"resumed": None}
     assert len(ecs.calls) == n_calls
+
+
+def test_month_covers_for_years_and_months(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    call("POST", "/api/accounts", body={"name": "Partner", "apple_id": "p@icloud.com", "password": "y"}, sid=sid)
+    first = add_item(91, "home", "amir", "2019-04-02T10:00:00Z", "park")
+    with_people = add_item(92, "home", "amir", "2019-04-20T10:00:00Z", "park", faces="amir,son")
+    add_item(93, "home", "partner", "2019-04-21T10:00:00Z", "park", type="video")
+    add_item(94, "home", "amir", "2021-12-25T10:00:00Z", "snow")
+    covers = lambda qs=None: call("GET", "/api/timeline/months", {"covers": "1", **(qs or {})}, sid=sid)[1]["covers"]  # noqa: E731
+
+    c = covers()
+    assert set(c) == {"2019-04", "2021-12"} and c["2019-04"]["id"] == first  # the first photo, until backfill picks
+    assert covers({"account": "partner"})["2019-04"]["type"] == "video"     # only that account's photos
+    assert "covers" not in call("GET", "/api/timeline/months", sid=sid)[1]
+
+    api.handler({"job": "backfill"}, None)
+    assert covers()["2019-04"]["id"] == with_people                        # backfill: the best photo (people in it)
+
+    # hiding the cover: the month shows its newest photo instead, never a hidden one
+    call("POST", "/api/items/hide", body={"item_ids": [with_people]}, sid=sid)
+    assert covers()["2019-04"]["id"] not in (with_people,)
+    assert call("GET", "/api/timeline/months", sid=sid)[1]["months"] == [["2021-12", 1], ["2019-04", 2]]

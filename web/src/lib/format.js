@@ -28,15 +28,34 @@ export function formatBytes(bytes) {
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
-/** Split items into month sections, newest first, preserving order. */
-export function groupByMonth(items) {
+const pad = (n) => String(n).padStart(2, "0");
+const localDay = (iso) => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+const GROUPINGS = {
+  month: { key: (iso) => iso.slice(0, 7), label: (iso) => formatMonth(iso) },
+  day: { key: localDay, label: (iso) => formatDate(iso, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) },
+};
+
+/** Split items (newest first) into sections by "month" or "day", keeping their order. Each section knows its
+ *  month (`month`, for the year rail) and how many photos it has. "none" gives one unlabelled section. */
+export function groupItems(items, by = "none") {
+  const g = GROUPINGS[by];
+  if (!g) return [{ key: "all", label: "", month: "", entries: items.map((item, index) => ({ item, index })) }];
   const groups = [];
   for (const [index, item] of items.entries()) {
-    const key = item.taken_at.slice(0, 7);
-    if (!groups.length || groups.at(-1).key !== key) groups.push({ key, label: formatMonth(item.taken_at), entries: [] });
+    const key = g.key(item.taken_at);
+    if (!groups.length || groups.at(-1).key !== key) {
+      groups.push({ key, label: g.label(item.taken_at), month: item.taken_at.slice(0, 7), entries: [] });
+    }
     groups.at(-1).entries.push({ item, index });
   }
   return groups;
 }
+
+/** Split items into month sections, newest first, preserving order. */
+export const groupByMonth = (items) => groupItems(items, "month");
 
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;

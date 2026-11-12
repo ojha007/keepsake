@@ -75,7 +75,7 @@ Almost everything happens in the web app:
 
 | Where | What |
 |---|---|
-| **Photos** | **Whole / Squares / List** views, a **year rail** on the right to jump anywhere in your library (drag it, or tap a year), and your whole library by month (recent photos too, marked "still in iCloud"), **On this day** memories, search, play videos and Live Photos, **Get originals** back from deep storage |
+| **Photos** | **Years · Months · Days · All Photos** like Apple Photos (Years and Months are photo cards: tap one to go a level deeper), **Whole / Squares / List** layouts, a **year rail** on the right to jump anywhere in your library (drag it, or tap a year), and your whole library by month (recent photos too, marked "still in iCloud"), **On this day** memories, search, play videos and Live Photos, **Get originals** back from deep storage |
 | **People** | Name faces, add nicknames (`son, my son`), **This is me**, merge duplicates |
 | **Albums** | Your **Favourites** (each person has their own) and shared family albums. **Share** an album with a link that works without an account (for 1 day to 90 days; turn it off any time) |
 | **Select** (on any grid) | Tap **Select**, or long-press a photo on a phone, to favourite, add to an album, download as a zip, or get originals back for many photos at once |

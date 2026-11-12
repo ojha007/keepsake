@@ -1,9 +1,12 @@
 <script setup>
-// Photos: timeline (newest first, by month) or search results. The search lives in the URL (?q=),
+// Photos: the library (newest first) or search results. The search lives in the URL (?q=),
 // so Back works and a search can be shared within the family.
+// Like Apple Photos, the library has four views: Years and Months (photo cards; tap one to go a level deeper),
+// Days (the grid by day) and All Photos (the grid by month). The choice is remembered on this device.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import MemberFilter from "@/components/ui/MemberFilter.vue";
+import PeriodCards from "@/components/photos/PeriodCards.vue";
 import MemoriesStrip from "@/components/photos/MemoriesStrip.vue";
 import PhotoGrid from "@/components/photos/PhotoGrid.vue";
 import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
@@ -11,6 +14,8 @@ import SearchBar from "@/components/ui/SearchBar.vue";
 import TimelineRail from "@/components/photos/TimelineRail.vue";
 import { api } from "@/lib/api.js";
 import { plural } from "@/lib/format.js";
+import { toMonthsByYear, toYears } from "@/lib/periods.js";
+import { storage } from "@/lib/storage.js";
 import { session, setAccountFilter, toast, toastError } from "@/lib/session.js";
 import { usePagedItems } from "@/composables/usePagedItems.js";
 import { useViewer } from "@/composables/useViewer.js";
@@ -43,10 +48,37 @@ const viewer = useViewer(items);
 
 async function loadMonths() {
   try {
-    months.value = (await api.timelineMonths(account.value)).months;
+    const d = await api.timelineMonths(account.value, true);
+    months.value = d.months;
+    covers.value = d.covers || {};
   } catch {
-    months.value = []; // the rail is optional
+    months.value = []; // the rail and the Years / Months views are optional
   }
+}
+
+// ---- Years · Months · Days · All Photos
+const VIEWS = [["years", "Years"], ["months", "Months"], ["days", "Days"], ["all", "All Photos"]];
+const VIEW_KEY = "keepsake.photos.view";
+const view = ref(VIEWS.some(([v]) => v === storage.get(VIEW_KEY)) ? storage.get(VIEW_KEY) : "all");
+watch(view, (v) => storage.set(VIEW_KEY, v));
+const covers = ref({});
+const cardsView = computed(() => !query.value && ["years", "months"].includes(view.value));
+const years = computed(() => toYears(months.value, covers.value));
+const monthsByYear = computed(() => toMonthsByYear(months.value, covers.value));
+const groupBy = computed(() => (query.value ? "none" : view.value === "days" ? "day" : "month"));
+let gridView = view.value === "days" ? "days" : "all"; // where tapping a month card goes
+watch(view, (v) => { if (!["years", "months"].includes(v)) gridView = v; });
+
+async function pickYear(year) {
+  view.value = "months";
+  await nextTick();
+  const h = document.querySelector(`[data-year="${year}"]`);
+  if (h) window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - 70 });
+}
+async function pickMonth(month) {
+  view.value = gridView;
+  await nextTick();
+  jump(month);
 }
 
 watch([query, account], () => {
@@ -57,7 +89,7 @@ watch([query, account], () => {
   if (!query.value) loadMonths();
 }, { immediate: true });
 
-const showRail = computed(() => !query.value && months.value.length > 2);
+const showRail = computed(() => !query.value && !cardsView.value && months.value.length > 2);
 
 const nextMonth = (m) => {
   const [y, mo] = m.split("-").map(Number);
@@ -65,8 +97,13 @@ const nextMonth = (m) => {
 };
 const scrollToMonth = (m) => {
   const h = document.querySelector(`.month[data-month="${m}"]`);
-  if (h) window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - 70 });
-  return Boolean(h);
+  if (!h) return false;
+  // headings stick to the top, so one you've scrolled past reports where it's stuck, not where its month starts:
+  // measure from the month's first photo instead
+  const first = h.nextElementSibling;
+  const top = first ? first.getBoundingClientRect().top - h.offsetHeight : h.getBoundingClientRect().top;
+  window.scrollTo({ top: Math.max(0, top + window.scrollY - 70) });
+  return true;
 };
 
 async function jump(month) {
@@ -164,15 +201,28 @@ const summary = computed(() => {
       <p v-if="summary" class="summary">{{ summary }}</p>
     </div>
 
-    <MemoriesStrip v-if="!query && !jumpedTo" />
-    <div v-if="hasNewer && !query" class="newer">
-      <button class="btn small" :disabled="loadingNewer" @click="loadNewer">{{ loadingNewer ? "Loading…" : "↑ Show newer photos" }}</button>
-    </div>
-    <PhotoGrid :items="items" :by-month="!query" :loading="loading" :has-more="hasMore" @open="viewer.open" @more="more" />
-    <TimelineRail v-if="showRail" :months="months" :current="current" @jump="jump" />
-    <button v-if="jumpedTo && !query" class="btn small primary to-newest" @click="backToNewest">↑ Back to newest</button>
+    <nav v-if="!query && months.length" class="views" aria-label="View by">
+      <button v-for="[v, label] in VIEWS" :key="v" type="button" :aria-pressed="view === v" @click="view = v">{{ label }}</button>
+    </nav>
 
-    <div v-if="loaded && !loading && !items.length" class="empty">
+    <template v-if="cardsView">
+      <PeriodCards v-if="view === 'years'" :periods="years" size="year" @pick="pickYear" />
+      <section v-for="y in monthsByYear" v-else :key="y.year" class="year-block">
+        <h2 class="year" :data-year="y.year">{{ y.year }}</h2>
+        <PeriodCards :periods="y.months" size="month" @pick="pickMonth" />
+      </section>
+    </template>
+    <template v-else>
+      <MemoriesStrip v-if="!query && !jumpedTo" />
+      <div v-if="hasNewer && !query" class="newer">
+        <button class="btn small" :disabled="loadingNewer" @click="loadNewer">{{ loadingNewer ? "Loading…" : "↑ Show newer photos" }}</button>
+      </div>
+      <PhotoGrid :items="items" :group-by="groupBy" :loading="loading" :has-more="hasMore" @open="viewer.open" @more="more" />
+      <TimelineRail v-if="showRail" :months="months" :current="current" @jump="jump" />
+      <button v-if="jumpedTo && !query" class="btn small primary to-newest" @click="backToNewest">↑ Back to newest</button>
+    </template>
+
+    <div v-if="loaded && !loading && !items.length && !cardsView" class="empty">
       <template v-if="query">
         <h2>No matches</h2>
         <p>Try fewer words, or name people on the <RouterLink to="/people">People</RouterLink> page so searches like “Mum at the beach” work.</p>
@@ -196,6 +246,15 @@ const summary = computed(() => {
 .banner.soon { background: color-mix(in srgb, #c98a1b 12%, var(--surface)); border-color: color-mix(in srgb, #c98a1b 35%, transparent); }
 @media (hover: hover) { .with-rail { padding-right: 56px; } }
 .newer { display: flex; justify-content: center; margin: 4px 0 10px; }
+/* Years · Months · Days · All Photos */
+.views { display: flex; justify-content: center; margin: 2px 0 16px; }
+.views { width: max-content; max-width: 100%; margin-inline: auto; padding: 3px; border-radius: 999px; background: var(--surface-2); gap: 2px; }
+.views button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s; }
+.views button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14); }
+@media (max-width: 380px) { .views button { padding: 7px 10px; font-size: 12px; } }
+.year-block + .year-block { margin-top: 22px; }
+.year { font-family: var(--font-display); font-size: 24px; margin: 4px 2px 10px; }
 .to-newest { position: fixed; z-index: 30; right: 60px; bottom: calc(16px + var(--tabbar)); box-shadow: var(--shadow); }
 .empty { text-align: center; color: var(--muted); padding: 56px 16px; max-width: 460px; margin: 0 auto; }
 .empty h2 { font-family: var(--font-display); color: var(--text); margin: 0 0 6px; }

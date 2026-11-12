@@ -97,8 +97,14 @@ function route(method, path, q, body) {
     accounts: accounts.map(({ id, name, status, session_expires }) => ({ id, name, status, session_expires })), me_person: PEOPLE[0].id, setup_needed: false };
   if (path === "/api/timeline/months") {
     const c = {};
-    for (const i of forAccount(q)) c[i.taken_at.slice(0, 7)] = (c[i.taken_at.slice(0, 7)] || 0) + 1;
-    return { months: Object.entries(c).sort((a, b) => (a[0] < b[0] ? 1 : -1)) };
+    const covers = {};
+    for (const i of forAccount(q)) {
+      const m = i.taken_at.slice(0, 7);
+      c[m] = (c[m] || 0) + 1;
+      if (!covers[m] || (i.people.length > covers[m].people.length && i.type !== "video")) covers[m] = card(i);
+    }
+    const months = Object.entries(c).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+    return q.covers ? { months, covers } : { months };
   }
   if (path === "/api/timeline") {
     const list = forAccount(q);

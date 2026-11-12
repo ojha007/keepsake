@@ -71,7 +71,7 @@ def move(item: dict, to: str) -> bool:
     for k in removes:
         item.pop(k, None)
     if LIBRARY in (was, to):
-        count_month(hid, member, item["taken_at"], -1 if was == LIBRARY else 1)
+        count_month(hid, member, item["taken_at"], -1 if was == LIBRARY else 1, item=item)
     set_collections(item, collections_of(item))
     return True
 
