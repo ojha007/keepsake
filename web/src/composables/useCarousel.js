@@ -1,12 +1,15 @@
-// The viewer's carousel: swipe between photos, zoom and pan, swipe down to close.
+// The viewer's carousel: swipe between photos, pinch or double-tap to zoom, drag to pan, swipe down to close,
+// and press and hold (a Live Photo plays while you hold it, like on the iPhone).
 //
 // The previous and next photos sit beside the current one. A swipe drags them in; letting go glides to the next
 // photo (a quick flick is enough). While a slide is moving nothing else can start one, so photos can't be skipped.
 //
-//   const c = useCarousel({ stage, index, count, onGo, onClose, onTap, onSwipe, canDismiss, onActivity, canZoom })
+//   const c = useCarousel({ stage, index, count, onGo, onClose, onTap, onSwipe, onHold, onHoldEnd, canDismiss, onActivity, canZoom })
 //   <div ref="stage" v-on="c.handlers"> <div class="track" :style="c.trackStyle"> panes at c.paneStyle(d) ...
 //
 // onSwipe("up" | "down") may handle a vertical swipe on phones (the details sheet) and return true.
+// onHold() runs after a press of HOLD_MS without moving; return true if it did something (then onHoldEnd() runs on
+// release and the press isn't a tap).
 import { computed, reactive } from "vue";
 
 export const GAP = 16;        // px between photos while sliding
@@ -16,9 +19,11 @@ const CLOSE_PX = 110;         // swipe down this far to close
 const SWIPE_PX = 60;          // vertical swipe for onSwipe
 const TAP_MS = 300;           // two taps within this = double tap
 const MOVE_PX = 10;           // less than this is a tap, not a drag
+const HOLD_MS = 350;          // press this long without moving: a hold
+const MAX_ZOOM = 5;
 
 export function useCarousel({ stage, index, count, onGo, onClose, onTap = () => {}, onSwipe = () => false,
-  canDismiss = () => true, onActivity = () => {}, canZoom = () => true }) {
+  onHold = () => false, onHoldEnd = () => {}, canDismiss = () => true, onActivity = () => {}, canZoom = () => true }) {
   const zoom = reactive({ scale: 1, x: 0, y: 0 });
   const track = reactive({ x: 0, y: 0, anim: false, sliding: false, dragging: false });
   const width = () => stage.value?.clientWidth || window.innerWidth;
@@ -70,22 +75,77 @@ export function useCarousel({ stage, index, count, onGo, onClose, onTap = () => 
     resetZoom();
   }
 
+  // ---- pinch: the point between your fingers stays under them while the photo grows or shrinks
+  const pointers = new Map(); // pointerId -> { x, y }
+  let pinch = null;
+  const spread = () => {
+    const [a, b] = [...pointers.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+  function centre() {
+    const r = stage.value.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+  function startPinch() {
+    const { d, m } = spread();
+    const c = centre();
+    // the photo point under the fingers, in unzoomed coordinates from the centre
+    pinch = { d, s: zoom.scale, qx: (m.x - c.x - zoom.x) / zoom.scale, qy: (m.y - c.y - zoom.y) / zoom.scale };
+    start = null;
+    cancelHold();
+    Object.assign(track, { x: 0, y: 0, dragging: true }); // no easing while the fingers move
+  }
+  function movePinch() {
+    if (!canZoom()) return;
+    const { d, m } = spread();
+    const c = centre();
+    const s = Math.min(MAX_ZOOM, Math.max(1, pinch.s * (d / pinch.d)));
+    Object.assign(zoom, { scale: s, x: m.x - c.x - s * pinch.qx, y: m.y - c.y - s * pinch.qy });
+  }
+  function endPinch() {
+    pinch = null;
+    track.dragging = false;
+    if (zoom.scale < 1.05) resetZoom();
+  }
+
+  // ---- press and hold
+  let holdTimer = null;
+  let holding = false;
+  function cancelHold() {
+    clearTimeout(holdTimer);
+  }
+
   // ---- pointer gestures
   let start = null;
   let lastTap = 0;
   let samples = [];
   function pointerdown(e) {
-    if (e.button > 0 || e.target.closest("button, a, video") || track.sliding) return;
+    if (e.button > 0 || e.target.closest("button, a, video")) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    stage.value.setPointerCapture?.(e.pointerId);
+    if (pointers.size === 2 && !track.sliding) {
+      startPinch();
+      return;
+    }
+    if (pointers.size > 1 || track.sliding) return;
     start = { x: e.clientX, y: e.clientY, zx: zoom.x, zy: zoom.y };
     samples = [{ x: e.clientX, t: e.timeStamp }];
     Object.assign(track, { anim: false, dragging: true });
-    stage.value.setPointerCapture?.(e.pointerId);
+    cancelHold();
+    if (zoom.scale === 1) holdTimer = setTimeout(() => { if (start && onHold()) holding = true; }, HOLD_MS);
   }
   function pointermove(e) {
     onActivity();
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) {
+      if (pointers.size >= 2) movePinch();
+      return;
+    }
     if (!start) return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
+    if (Math.hypot(dx, dy) > MOVE_PX) cancelHold();
+    if (holding) return;
     samples.push({ x: e.clientX, t: e.timeStamp });
     if (samples.length > 5) samples.shift();
     if (zoom.scale > 1) { // pan
@@ -103,6 +163,19 @@ export function useCarousel({ stage, index, count, onGo, onClose, onTap = () => 
     }
   }
   function pointerup(e) {
+    pointers.delete(e.pointerId);
+    if (pinch) {
+      if (pointers.size < 2) endPinch();
+      return;
+    }
+    cancelHold();
+    if (holding) {
+      holding = false;
+      start = null;
+      track.dragging = false;
+      onHoldEnd();
+      return;
+    }
     if (!start) return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;

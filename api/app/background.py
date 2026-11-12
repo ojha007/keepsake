@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import jobs
-from services import maintenance, tasks
+from services import albums, backfill, library, merge, storage, tasks
 
 
 def daily(job: dict) -> dict:
@@ -14,7 +14,7 @@ def daily(job: dict) -> dict:
         tasks.erase()
     except Exception as e:  # noqa: BLE001 - not set up yet (older deployment): the rest still runs
         print(f"erase not queued: {e}")
-    return {"sessions": jobs.check_sessions(job), "storage": maintenance.storage_stats()}
+    return {"sessions": jobs.check_sessions(job), "storage": storage.storage_stats()}
 
 
 JOBS: dict[str, Callable[[dict], object]] = {
@@ -22,11 +22,11 @@ JOBS: dict[str, Callable[[dict], object]] = {
     "check_sessions": jobs.check_sessions,
     "resume_interrupted": jobs.resume_interrupted,  # a Spot run was interrupted (EventBridge)
     "daily": daily,
-    "storage_stats": maintenance.storage_stats,
-    "backfill": maintenance.backfill,
-    "merge": maintenance.merge_people,
-    "move_photos": maintenance.move_photos,
-    "clear_album": maintenance.clear_album,
+    "storage_stats": storage.storage_stats,
+    "backfill": backfill.backfill,
+    "merge": merge.merge_people,
+    "move_photos": library.move_photos,
+    "clear_album": albums.clear_album,
 }
 
 

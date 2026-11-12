@@ -49,7 +49,7 @@ Archive runs update `last_run` (state, message, files, exit code) on the account
 
 ## An archive run, step by step
 
-`archiver/archive.py` with `MODE=archive`. It talks to iCloud through the **pyicloud** library (`icloud.py`) and keeps an **archive ledger** (`ledger.py`): one DynamoDB row per iCloud asset, keyed by Apple's asset ID.
+`archiver/archive.py` with `MODE=archive`. It talks to iCloud through the **pyicloud** library (`icloud/`) and keeps an **archive ledger** (`ledger.py`): one DynamoDB row per iCloud asset, keyed by Apple's asset ID.
 
 1. **Session.** Restore the saved iCloud session; if Apple wants a new 2FA code, exit **2** (Reconnect). Record when Apple's trust runs out (`session_expires`); a daily job emails a week before.
 2. **List.** Every asset in the library, with its Apple asset ID, capture date, and each file's exact size: original, edited (`-adjusted`), and a Live Photo's video (`_HEVC.MOV`).

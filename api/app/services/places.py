@@ -17,7 +17,9 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 import store
-from indexer import collections_of, count_month, geo_fields, set_collections
+from indexing.collections import collections_of, set_collections
+from indexing.geo import geo_fields
+from indexing.months import count_month
 
 LIBRARY, HIDDEN, TRASH, ERASED = "TL", "HIDDEN", "TRASH", "ERASED"
 NAMES = {LIBRARY: "library", HIDDEN: "hidden", TRASH: "deleted"}  # as the app calls them

@@ -36,3 +36,8 @@ def apply(household: str, item_ids: list[str], action: str) -> int:
         to = target(it)
         moved += bool(to and places.move(it, to))
     return moved
+
+
+def move_photos(job: dict) -> dict:
+    """A big hide / unhide / delete / recover batch (queued by the web request)."""
+    return {"moved": apply(job["household"], job["item_ids"], job["action"])}

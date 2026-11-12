@@ -11,6 +11,7 @@ from moto import mock_aws
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import archive  # noqa: E402
+from archiving import download  # noqa: E402
 import icloud  # noqa: E402
 import ledger  # noqa: E402
 
@@ -264,14 +265,14 @@ def test_icloud_outage_stops_before_anything_is_removed(aws, monkeypatch):
 
 
 def test_download_links_are_refreshed_in_chunks(aws, monkeypatch):
-    monkeypatch.setattr(archive, "LINK_CHUNK", 2)
+    monkeypatch.setattr(download, "LINK_CHUNK", 2)
     cloud = FakeCloud([make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i)) for i in range(5)], stale={"A0", "A3"})
     code, _, _ = run(aws, cloud, monkeypatch)
     assert code == 0 and [len(c) for c in cloud.refreshed] == [2, 2, 1] and len(s3_photos()) == 5
 
 
 def test_an_expired_link_is_refreshed_before_retrying(tmp_path, monkeypatch):
-    monkeypatch.setattr(icloud.time, "sleep", lambda s: None)
+    monkeypatch.setattr("time.sleep", lambda s: None)
     c = icloud.ICloud("a", "b", str(tmp_path))
     v = icloud.Version("original", "IMG_1.HEIC", 5, "https://expired")
 
@@ -305,7 +306,7 @@ def test_a_stopped_run_records_that_it_stopped(aws, monkeypatch):
                 archive._stopped(15, None)
             return super().download(v, dest, attempts, on_retry)
     cloud = StopsMidway([make_asset(f"A{i}", f"IMG_{i}.HEIC", days_ago(400 + i)) for i in range(4)])
-    monkeypatch.setattr(archive, "LINK_CHUNK", 1)
+    monkeypatch.setattr(download, "LINK_CHUNK", 1)
     code, st, _ = run(aws, cloud, monkeypatch)
     assert code == 143 and "stopped" in st.runs[-1]["message"]
     assert len(cloud.downloads) < 4
@@ -486,3 +487,16 @@ def test_names_shared_by_mistake_are_repaired(aws, monkeypatch):
     assert {rows[x]["paths"]["original"] for x in ("A1", "B1", "R1", "R2")} <= redone  # all get fresh previews
     # and only then may they leave iCloud: both old ones did, neither recent one
     assert sorted(cloud.deleted) == ["A1", "B1"]
+
+
+def test_downloaded_files_carry_the_date_they_were_taken(aws, monkeypatch):
+    """make_previews files each photo by its file's date, so a download must keep iCloud's, not today's."""
+    old = make_asset("A3", "IMG_3.HEIC", days_ago(900), size=500)
+    dates = []
+
+    def look(self, staging, groups, recent):
+        dates.extend((staging / f).stat().st_mtime for g in groups for f in g["files"])
+    monkeypatch.setattr(archive.Run, "previews", look)
+    cfg = config(aws)
+    assert archive.archive(cfg, FakeState(), archive.Store(cfg), lambda *a: FakeCloud([old]), ledger) == 0
+    assert dates and all(abs(d - old.created.timestamp()) < 1 for d in dates)

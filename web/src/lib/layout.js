@@ -19,6 +19,32 @@ watch(gridLayout, (v) => {
   } catch { /* private mode etc. */ }
 });
 
+// How big photos are in grids: pinch on a phone (or pinch on a trackpad, or Ctrl + scroll) to change it.
+// Remembered on this device.
+export const GRID_ZOOM = [0.55, 0.75, 1, 1.35, 1.8];
+const ZOOM_KEY = "keepsake.grid.zoom";
+function readZoom() {
+  try {
+    const v = Number(localStorage.getItem(ZOOM_KEY));
+    return Number.isInteger(v) && v >= 0 && v < GRID_ZOOM.length ? v : 2;
+  } catch {
+    return 2;
+  }
+}
+export const gridZoom = ref(readZoom()); // index into GRID_ZOOM
+watch(gridZoom, (v) => {
+  try {
+    localStorage.setItem(ZOOM_KEY, String(v));
+  } catch { /* private mode etc. */ }
+});
+/** Bigger (+1) or smaller (-1) photos; returns whether it changed. */
+export function zoomGrid(step) {
+  const next = Math.min(GRID_ZOOM.length - 1, Math.max(0, gridZoom.value + step));
+  if (next === gridZoom.value) return false;
+  gridZoom.value = next;
+  return true;
+}
+
 /** Shape used for the "whole" layout; very wide panoramas and tall screenshots are capped. */
 export function ratio(item) {
   const r = item.w && item.h ? item.w / item.h : 1;

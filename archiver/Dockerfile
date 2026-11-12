@@ -39,7 +39,10 @@ RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py && chmod 
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --create-home --uid 1000 archiver
-COPY --chmod=0755 archive.py icloud.py ledger.py archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
+COPY --chmod=0755 archive.py ledger.py archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
+COPY archiving /usr/local/bin/archiving
+COPY icloud /usr/local/bin/icloud
+COPY previewing /usr/local/bin/previewing
 
 USER archiver
 WORKDIR /home/archiver

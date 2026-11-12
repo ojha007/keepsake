@@ -208,3 +208,72 @@ describe("Icon", () => {
     expect(mount(Icon, { props: { name: "search" } }).find("svg").attributes("stroke")).toBe("none");
   });
 });
+
+describe("useCarousel: pinch and hold", () => {
+  const stage = ref({ clientWidth: 400, getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 800 }), setPointerCapture() {} });
+  const target = { closest: () => null };
+  const ev = (id, x, y, t = 0) => ({ pointerId: id, button: 0, target, clientX: x, clientY: y, timeStamp: t, pointerType: "touch" });
+
+  it("pinching zooms around the fingers, and back to 1 when let go nearly closed", () => {
+    const c = useCarousel({ stage, index: ref(1), count: computed(() => 3), onGo: vi.fn(), onClose: vi.fn() });
+    c.handlers.pointerdown(ev(1, 150, 400));
+    c.handlers.pointerdown(ev(2, 250, 400));   // fingers 100 px apart around (200, 400): the centre
+    c.handlers.pointermove(ev(2, 350, 400));   // now 200 px apart: twice the size, around (250, 400)
+    expect(c.zoom.scale).toBeCloseTo(2);
+    // the photo point that was under the fingers (the centre) is under them now
+    expect(c.zoom.x).toBeCloseTo(50);
+    expect(c.zoom.y).toBeCloseTo(0);
+    expect(c.track.x).toBe(0);                  // pinching doesn't slide to another photo
+    c.handlers.pointerup(ev(2, 350, 400));
+    c.handlers.pointerup(ev(1, 150, 400));
+    expect(c.zoom.scale).toBeCloseTo(2);        // stays zoomed
+    c.handlers.pointerdown(ev(3, 100, 400));
+    c.handlers.pointerdown(ev(4, 300, 400));
+    c.handlers.pointermove(ev(4, 105, 400));    // pinched right in
+    c.handlers.pointerup(ev(4, 105, 400));
+    c.handlers.pointerup(ev(3, 100, 400));
+    expect(c.zoom.scale).toBe(1);
+  });
+
+  it("press and hold runs onHold, then onHoldEnd on release, and isn't a tap", () => {
+    vi.useFakeTimers();
+    const onTap = vi.fn();
+    const onHold = vi.fn(() => true);
+    const onHoldEnd = vi.fn();
+    const c = useCarousel({ stage, index: ref(1), count: computed(() => 3), onGo: vi.fn(), onClose: vi.fn(), onTap, onHold, onHoldEnd });
+    c.handlers.pointerdown(ev(1, 200, 400));
+    vi.advanceTimersByTime(400);
+    expect(onHold).toHaveBeenCalledOnce();
+    c.handlers.pointerup(ev(1, 200, 400, 400));
+    vi.advanceTimersByTime(400);
+    expect(onHoldEnd).toHaveBeenCalledOnce();
+    expect(onTap).not.toHaveBeenCalled();
+    // a hold that does nothing (not a Live Photo) is just a slow tap
+    onHold.mockReturnValue(false);
+    c.handlers.pointerdown(ev(1, 200, 400));
+    vi.advanceTimersByTime(400);
+    c.handlers.pointerup(ev(1, 200, 400, 400));
+    vi.advanceTimersByTime(400);
+    expect(onTap).toHaveBeenCalledOnce();
+    // moving cancels it
+    onHold.mockClear();
+    c.handlers.pointerdown(ev(1, 200, 400));
+    c.handlers.pointermove(ev(1, 240, 400, 100));
+    vi.advanceTimersByTime(400);
+    expect(onHold).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
+
+describe("grid zoom", async () => {
+  const { GRID_ZOOM, gridZoom, zoomGrid } = await import("@/lib/layout.js");
+  it("steps between sizes and stops at the ends", () => {
+    gridZoom.value = 2;
+    expect(zoomGrid(1)).toBe(true);
+    expect(zoomGrid(1)).toBe(true);
+    expect(zoomGrid(1)).toBe(false);
+    expect(gridZoom.value).toBe(GRID_ZOOM.length - 1);
+    for (let i = 0; i < 10; i++) zoomGrid(-1);
+    expect(gridZoom.value).toBe(0);
+  });
+});

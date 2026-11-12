@@ -139,7 +139,7 @@ A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terrafor
 
 ```
 keepsake / Makefile    command-line tool and shortcuts (make help)
-archiver/              Fargate job: archive.py (pyicloud + the archive ledger), previews, open-source analysis, 2FA hand-off
+archiver/              Fargate job: archive.py + archiving/ (the run), icloud/ (pyicloud), previewing/, 2FA hand-off
 api/                   Lambda image: web API, WorkOS sign-in, iCloud account management, indexer (+ tests)
 web/                   Vue 3 web app: setup wizard, photos, people, settings (+ tests)
 infra/                 Terraform: everything in AWS

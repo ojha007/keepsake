@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import PhotoGrid from "@/components/photos/PhotoGrid.vue";
 import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
+import Slideshow from "@/components/viewer/Slideshow.vue";
 import ShareDialog from "@/components/albums/ShareDialog.vue";
 import { api } from "@/lib/api.js";
 import { plural } from "@/lib/format.js";
@@ -16,6 +17,7 @@ const router = useRouter();
 const album = ref(null);
 const isFavs = computed(() => route.params.id === "favorites");
 const sharing = ref(false);
+const showing = ref(false); // the slideshow
 const { items, loading, hasMore, load, more } = usePagedItems(
   (cursor) => (isFavs.value ? api.favorites() : api.album(route.params.id, cursor)),
   { onPage: (d) => { album.value = d.album || { name: "Your favourites", count: d.items.length }; } });
@@ -67,10 +69,13 @@ function onRemoved(id) {
         <h1 class="section-title">{{ album.name }}</h1>
         <p class="muted">{{ plural(album.count, "photo") }}{{ isFavs ? " · only you can see your favourites" : "" }}</p>
       </div>
-      <div v-if="!isFavs" class="row">
+      <div class="row">
+        <button class="btn small" :disabled="items.length < 2" @click="showing = true">▶ Slideshow</button>
+        <template v-if="!isFavs">
         <button class="btn small primary" :disabled="!album.count" @click="sharing = true">Share</button>
         <button class="btn small" @click="rename">Rename</button>
         <button class="btn small ghost danger" @click="remove">Delete</button>
+        </template>
       </div>
     </div>
     <PhotoGrid :items="items" :loading="loading" :has-more="hasMore" :album-id="isFavs ? null : route.params.id"
@@ -80,6 +85,7 @@ function onRemoved(id) {
     </p>
     <PhotoViewer v-if="viewer.index.value >= 0" :items="items" :index="viewer.index.value" :album-id="isFavs ? null : route.params.id"
       @close="viewer.close" @go="viewer.go" @removed="onRemoved" />
+    <Slideshow v-if="showing" :items="items" @close="showing = false" />
     <ShareDialog v-if="sharing" :album="{ id: route.params.id, name: album.name }" @close="sharing = false" />
   </main>
 </template>

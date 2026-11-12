@@ -1,7 +1,8 @@
 <script setup>
 // Full-screen viewer. The thumbnail (already loaded in the grid) shows instantly and the full preview fades in
 // over it, so moving between photos never flashes; neighbours' previews are fetched ahead.
-// Swipe or arrow keys to move, swipe down (phones) or Esc to close, double-tap/double-click to zoom, drag to pan.
+// Swipe or arrow keys to move, swipe down (phones) or Esc to close, pinch or double-tap/double-click to zoom,
+// drag to pan, press and hold a Live Photo to play it.
 // Controls fade out while you look. Details: ⓘ, or swipe the photo up on a phone.
 //
 // The pieces: useCarousel (gestures), useDetailsPanel, useAutoHide, usePhotoDetail, usePreload, useKeyboard,
@@ -12,6 +13,7 @@ import AlbumPicker from "@/components/albums/AlbumPicker.vue";
 import Icon from "@/components/ui/Icon.vue";
 import ViewerDetails from "@/components/viewer/ViewerDetails.vue";
 import ViewerFilmstrip from "@/components/viewer/ViewerFilmstrip.vue";
+import Slideshow from "@/components/viewer/Slideshow.vue";
 import ViewerToolbar from "@/components/viewer/ViewerToolbar.vue";
 import { useAutoHide } from "@/composables/useAutoHide.js";
 import { useCarousel } from "@/composables/useCarousel.js";
@@ -24,6 +26,7 @@ import { useScrollLock } from "@/composables/useScrollLock.js";
 import { api } from "@/lib/api.js";
 import { formatDuration, formatLongDate } from "@/lib/format.js";
 import { eraseItems, moveItems } from "@/lib/library.js";
+import { download, fileFor, sharePhoto } from "@/lib/share.js";
 import { session, toast, toastError } from "@/lib/session.js";
 
 const props = defineProps({
@@ -39,6 +42,12 @@ const route = useRoute();
 
 const item = computed(() => props.items[props.index]);
 const picking = ref(false);
+const showing = ref(false); // the slideshow, from this photo
+const share = () => sharePhoto(item.value, detail.value);
+function save() {
+  const f = fileFor(item.value, detail.value);
+  if (f.url) download(f.url, f.name);
+}
 const restoring = ref(false);
 const playingLive = ref(false);
 const loaded = reactive(new Set()); // preview addresses that have finished loading
@@ -60,6 +69,12 @@ const carousel = useCarousel({
     else return false;
     return true;
   },
+  onHold: () => {                                                 // a Live Photo plays while you hold it
+    if (item.value?.type !== "live" || !detail.value?.video_url) return false;
+    playingLive.value = true;
+    return true;
+  },
+  onHoldEnd: () => { playingLive.value = false; },
   canDismiss: () => !info.isSheet(),
   onActivity: () => chrome.wake(),
   canZoom: () => item.value?.type !== "video",
@@ -138,7 +153,7 @@ useKeyboard({
   i: info.toggle,
   Delete: () => (props.manage && session.admin && place.value !== "deleted" ? act("delete") : false),
   Backspace: () => (props.manage && session.admin && place.value !== "deleted" ? act("delete") : false),
-}, { enabled: () => !picking.value, afterAny: chrome.wake });
+}, { enabled: () => !picking.value && !showing.value, afterAny: chrome.wake });
 chrome.wake();
 </script>
 
@@ -169,7 +184,8 @@ chrome.wake();
     </div>
 
     <ViewerToolbar :item="item" :kind="kind" :position="position" :place="place" :manage="manage" :info-open="info.open.value"
-      @close="emit('close')" @favourite="toggleFav" @add-to-album="picking = true" @act="act" @erase="erase" @toggle-info="info.toggle" />
+      @close="emit('close')" @favourite="toggleFav" @add-to-album="picking = true" @act="act" @erase="erase" @toggle-info="info.toggle"
+      :slideshow="items.length > 1" @share="share" @download="save" @slideshow="showing = true" />
 
     <button v-if="index > 0" class="nav prev" aria-label="Previous" title="Previous (←)" @click="carousel.slide(-1)"><Icon name="prev" :size="26" /></button>
     <button v-if="index < items.length - 1" class="nav next" aria-label="Next" title="Next (→)" @click="carousel.slide(1)"><Icon name="next" :size="26" /></button>
@@ -180,6 +196,7 @@ chrome.wake();
       @close="info.close" @restore="restore" @remove-from-album="removeFromAlbum" />
 
     <AlbumPicker v-if="picking" :item-ids="[item.id]" @close="picking = false" />
+    <Slideshow v-if="showing" :items="items" :start="index" @close="showing = false" />
   </div>
 </template>
 

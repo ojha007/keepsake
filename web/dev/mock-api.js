@@ -132,7 +132,7 @@ function route(method, path, q, body) {
   if ((m = path.match(/^\/api\/items\/([0-9a-f]{20})$/))) {
     const it = byId.get(m[1]);
     const name = `IMG_${parseInt(it.id, 16).toString().padStart(4, "0")}.HEIC`;
-    return { ...card(it), video_url: it.type !== "photo" ? null : null, camera: "iPhone 15 Pro",
+    return { ...card(it), video_url: it.type === "live" ? `/media/mock/videos/${it.id}.mp4` : null, // (no real video in the sample data) camera: "iPhone 15 Pro",
       collections: it.place ? [] : it.collections.map((id) => ({ id, name: COLLECTIONS[id] })),
       place: it.place || "library",
       faces: it.people.map((n) => ({ person_id: PEOPLE.find((p) => p.name === n).id, name: n, box: {} })),

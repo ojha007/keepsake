@@ -26,3 +26,9 @@ export function toMonthsByYear(months, covers = {}) {
   }
   return out;
 }
+
+/** "2024-12" -> "2025-01" */
+export function nextMonth(m) {
+  const [y, mo] = m.split("-").map(Number);
+  return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
+}

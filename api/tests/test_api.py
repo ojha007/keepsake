@@ -29,7 +29,7 @@ import jobs  # noqa: E402
 import purge  # noqa: E402
 import query  # noqa: E402
 import store  # noqa: E402
-from services import cards, links, maintenance  # noqa: E402
+from services import backfill, cards, links  # noqa: E402
 from web.router import Access, router  # noqa: E402
 
 VOCAB = ["park", "beach", "snow", "birthday"]
@@ -159,8 +159,7 @@ def env(monkeypatch):
             return fakes[name] if name in fakes else real(name)
         monkeypatch.setenv("TASKS_QUEUE_URL", "https://sqs/keepsake-tasks.fifo")
         monkeypatch.setenv("ERASE_QUEUE_URL", "https://sqs/keepsake-erase")
-        for mod in (store, indexer):
-            monkeypatch.setattr(mod, "client", client)
+        monkeypatch.setattr(store, "client", client)
         fakes["workos"] = FakeWorkOS()
         monkeypatch.setattr(auth, "workos", fakes["workos"])
         monkeypatch.setattr(store, "embed_text", vec_for)
@@ -501,7 +500,7 @@ def test_library_features(env):
     # backfill adds older items to the map index
     store.table().update_item(Key={"pk": f"ITEM#{b}", "sk": "META"}, UpdateExpression="SET gps = :g",
                               ExpressionAttributeValues=store.to_dynamo({":g": {"lat": 1.5, "lon": 2.5}}))
-    assert maintenance.backfill()["updated"] == 1
+    assert backfill.backfill()["updated"] == 1
     assert len(call("GET", "/api/map", sid=sid)[1]["points"]) == 2
 
 
@@ -984,3 +983,38 @@ def test_month_covers_for_years_and_months(env):
     call("POST", "/api/items/hide", body={"item_ids": [with_people]}, sid=sid)
     assert covers()["2019-04"]["id"] not in (with_people,)
     assert call("GET", "/api/timeline/months", sid=sid)[1]["months"] == [["2021-12", 1], ["2019-04", 2]]
+
+
+def test_backfill_gives_photos_their_real_date(env):
+    """Photos archived before downloads kept iCloud's date were filed under the day they were downloaded."""
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    wrong = "2026-11-02T03:00:00Z"
+    beach = add_item(81, "home", "amir", wrong, "beach", faces="amir", gps={"lat": -33.8, "lon": 151.2}, tags=["selfies"])
+    hidden = add_item(82, "home", "amir", wrong, "park")
+    right = add_item(83, "home", "amir", "2026-11-01T09:00:00Z", "snow")
+    call("POST", "/api/items/hide", body={"item_ids": [hidden]}, sid=sid)
+    rel = lambda i: f"2026/11/IMG_{i}.HEIC"  # noqa: E731  (add_item files them by the date it was given)
+    with store.table().batch_writer() as w:
+        w.put_item(Item={"pk": "ASSET#home#amir", "sk": "A81", "created": "2018-07-14T05:30:00+00:00",
+                         "files": {"original": {"key": rel(81), "size": 4}}})
+        w.put_item(Item={"pk": "ASSET#home#amir", "sk": "A82", "created": "2017-01-02T00:00:00",
+                         "files": {"original": {"key": rel(82), "size": 4}}})
+        w.put_item(Item={"pk": "ASSET#home#amir", "sk": "A83", "created": "2026-11-01T09:00:00+00:00",
+                         "files": {"original": {"key": rel(83), "size": 4}}})
+
+    api.handler({"job": "backfill"}, None)
+
+    assert store.get_item(beach)["taken_at"] == "2018-07-14T05:30:00Z"
+    assert store.get_item(hidden)["taken_at"] == "2017-01-02T00:00:00Z"   # hidden photos too
+    assert store.get_item(right)["taken_at"] == "2026-11-01T09:00:00Z"
+    assert call("GET", "/api/timeline/months", sid=sid)[1]["months"] == [["2026-11", 1], ["2018-07", 1]]
+    st, tl, _ = call("GET", "/api/timeline", {"before": "2019"}, sid=sid)
+    assert [i["id"] for i in tl["items"]] == [beach]
+    # everything else that's sorted by date follows: the person, the media type, search by year
+    person = store.get_item(beach)["people"][0]
+    assert [i["id"] for i in call("GET", f"/api/people/{person}/items", sid=sid)[1]["items"]] == [beach]
+    assert [i["id"] for i in call("GET", "/api/collections/selfies", sid=sid)[1]["items"]] == [beach]
+    assert [i["id"] for i in call("GET", "/api/search", {"q": "beach 2018"}, sid=sid)[1]["items"]] == [beach]
+    api.handler({"job": "backfill"}, None)  # running it again changes nothing
+    assert store.get_item(beach)["taken_at"] == "2018-07-14T05:30:00Z"

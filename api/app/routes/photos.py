@@ -7,7 +7,7 @@ from boto3.dynamodb.conditions import Key
 
 import store
 from query import parse
-from services import collections, guards, places
+from services import collections, guards, months, places
 from services.cards import CardMaker, cards
 from web.http import Request
 from web.router import Access, router
@@ -30,34 +30,13 @@ def timeline(req: Request):
 
 @router.get("/api/timeline/months", access=Access.MEMBER)
 def timeline_months(req: Request):
-    """How many photos each month has (newest first), for the year rail. Counts come from small per-month rows
-    kept by the indexer (and recounted by the backfill job), so the whole library's shape loads in one query.
-    ?covers=1 adds a cover photo per month, for the Years and Months views."""
+    """How many photos each month has (newest first), for the year rail. ?covers=1 adds a cover photo per month,
+    for the Years and Months views."""
     accounts = set(guards.accounts(req))
-    totals: dict[str, int] = {}
-    cover_ids: dict[str, list[tuple[int, str]]] = {}  # month -> [(photos in that account's month, cover id)]
-    for r in store.query_all(KeyConditionExpression=Key("pk").eq(f"MONTHS#{req.household}")):
-        member, _, month = r["sk"].rpartition("#")
-        n = int(r.get("count", 0))
-        if member in accounts and n > 0:
-            totals[month] = totals.get(month, 0) + n
-            if r.get("cover"):
-                cover_ids.setdefault(month, []).append((n, r["cover"]))
+    totals, cover_ids = months.month_rows(req.household, accounts)
     out = {"months": [[m, n] for m, n in sorted(totals.items(), reverse=True)]}
     if req.qs.get("covers") == "1":
-        found = store.batch_get_items([i for ids in cover_ids.values() for _, i in ids])
-        maker = CardMaker(req)
-        covers = {}
-        for month, ids in cover_ids.items():  # the cover of the account with the most photos that month
-            it = next((found[i] for _, i in sorted(ids, reverse=True) if i in found and places.visible(found[i])), None)
-            if it:
-                covers[month] = maker.one(it)
-        for month in totals.keys() - covers.keys():  # no cover yet (e.g. it was just hidden): the month's newest photo
-            nxt = f"{int(month[:4]) + (month[5:] == '12')}-{1 if month[5:] == '12' else int(month[5:]) + 1:02d}"
-            newest = places.between(req.household, sorted(accounts), month, nxt, limit=1, per_account=1)
-            if newest:
-                covers[month] = maker.one(newest[0])
-        out["covers"] = covers
+        out["covers"] = months.month_covers(req, accounts, totals, cover_ids)
     return out
 
 

@@ -48,6 +48,29 @@ There's no local copy of the API or archiver; they need AWS (DynamoDB, S3, SSM) 
 - `make web`: website only
 - `make deploy`: everything, including infrastructure
 
+## How the code is laid out
+
+One rule everywhere: a file, class or function does one thing, and its first lines say what. Packages list their
+modules in their `__init__.py`. When something grows a second job, split it out.
+
+```
+archiver/
+  archive.py        the container's command: MODE=link or MODE=archive
+  archiving/        the run, one step per module: survey (list iCloud, load the ledger, adopt icloudpd's files,
+                    repair name clashes), selection, batches (download -> upload -> previews -> ledger), free_up, jobs
+  icloud/           pyicloud: client (sign in, list, delete), assets, links (refresh), streaming (one download)
+  make_previews.py  previews in parallel; the work is in previewing/ (files, exif, video, jpegs, media, item)
+  ledger.py, state.py, analyze.py
+api/app/
+  api.py            the Lambda entry point; web/ is the HTTP layer (request, router, middleware)
+  routes/           one module per area; each route says who may call it (Access.PUBLIC / MEMBER / ADMIN)
+  services/         the logic routes and jobs share: places, library, cards, months, backfill, dates, merge, storage ...
+  store/            DynamoDB, S3 Vectors and AWS clients, used as store.<name> (settings, rows, households, accounts,
+                    photos, vectors, embeddings)
+  indexer.py        the indexer Lambda; the work is in indexing/ (items, faces, collections, tags, months, geo)
+  background.py     background jobs by name (worker.py runs them from the queue)
+```
+
 ## How the web app is laid out
 
 ```
@@ -55,8 +78,8 @@ web/src/
   views/          one per page (Photos, Albums, an album, Hidden/Recently Deleted, People, Map, Settings, ...)
   components/
     ui/           shared pieces: Icon, ModalDialog, ToastHost, AppHeader, SearchBar, MemberFilter
-    photos/       PhotoGrid, SelectionBar, TimelineRail, MemoriesStrip, SimpleViewer
-    viewer/       PhotoViewer and its parts: ViewerToolbar, ViewerFilmstrip, ViewerDetails
+    photos/       PhotoGrid, PeriodCards, SelectionBar, TimelineRail, MemoriesStrip, AccountAlerts, SimpleViewer
+    viewer/       PhotoViewer and its parts: ViewerToolbar, ViewerFilmstrip, ViewerDetails; Slideshow
     albums/  people/  settings/
   composables/    reusable behaviour (Vue's useX functions):
     usePagedItems     a list that loads a page at a time (every photo list uses it)
@@ -65,6 +88,10 @@ web/src/
     useDetailsPanel   details: side panel (remembered) or bottom sheet on phones (starts closed)
     useDragToClose    drag a bottom sheet down to close it
     useAutoHide       controls that fade out while you look
+    usePhotoViews     Years · Months · Days · All Photos
+    useTimelineJump   jumping to a month, loading newer photos, back to newest
+    useMonthAtTop     which month is at the top of the screen (the year rail's marker)
+    useNearScreen, useDragSelect, usePinchSteps, useWakeLock
     useKeyboard, useMediaQuery, useScrollLock, usePhotoDetail, usePreload
   lib/            no Vue: the API client, formatting, layout maths, downloads, hide/delete actions, icons.js
 ```
