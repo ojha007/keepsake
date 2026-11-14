@@ -8,12 +8,14 @@ import PhotoViewer from "@/components/viewer/PhotoViewer.vue";
 import { usePagedItems } from "@/composables/usePagedItems.js";
 import { useViewer } from "@/composables/useViewer.js";
 import { api } from "@/lib/api.js";
+import { usePageTitle } from "@/lib/pageTitle.js";
 
 const route = useRoute();
 const info = ref(null);
 const { items, loading, hasMore, load, more } = usePagedItems((cursor) => api.collection(route.params.id, cursor),
   { onPage: (d) => { info.value = d.collection; } });
 const viewer = useViewer(items);
+usePageTitle(() => info.value?.name);
 watch(() => route.params.id, (id) => id && load(), { immediate: true });
 </script>
 

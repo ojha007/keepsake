@@ -1,7 +1,8 @@
 """Turn a search like "me and my son in the park 2019 videos" into structured parts.
 
 People are matched by their name or aliases (set in the People page). "me"/"myself"/"I" map to the
-person the signed-in user marked as "This is me". Whatever is left ("in the park") is the scene text.
+person the signed-in user marked as "This is me". Places ("Pokhara", "Japan") are matched against the places the
+household has photos from. Whatever is left ("in the park") is the scene text.
 """
 from __future__ import annotations
 
@@ -26,10 +27,13 @@ class Parsed:
     year: int | None = None
     videos_only: bool = False
     collection: str | None = None  # "selfies", "screenshots", ... (see MEDIA_TYPES)
+    place: str | None = None       # a place collection: "in:np" (Nepal), "in:np:pokhara"
+    place_name: str = ""
     unknown_me: bool = False  # user typed "me" but hasn't marked themselves yet
 
 
-def parse(q: str, people: list[dict], email: str | None) -> Parsed:
+def parse(q: str, people: list[dict], email: str | None, places: dict[str, tuple[str, str]] | None = None) -> Parsed:
+    """places: {lower-case name: (collection key, name)} of the places the household has photos from."""
     out = Parsed()
     s = " " + q.lower().strip() + " "
 
@@ -70,6 +74,13 @@ def parse(q: str, people: list[dict], email: str | None) -> Parsed:
     if not me_pid and re.search(r"(?<![\w'])(me|myself)(?![\w'])", s):
         out.unknown_me = True
         s = re.sub(r"(?<![\w'])(me|myself)(?![\w'])", " ", s)
+
+    for name in sorted(places or {}, key=len, reverse=True):  # longest first: "new york" before "york"
+        pat = re.compile(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])")
+        if pat.search(s):
+            out.place, out.place_name = places[name]
+            s = pat.sub(" ", s)
+            break
 
     words = re.findall(r"[\w'-]+", s)
     if any(w in VIDEO_WORDS for w in words):

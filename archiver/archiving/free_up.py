@@ -25,8 +25,9 @@ class FreeUp:
         log.info("Freeing up iCloud space: %s old photos and videos are safely archived", f"{len(candidates):,}")
         deleted, errors = 0, 0
         for n, a in enumerate(candidates, 1):
-            if not self._erased(a) and not self._still_in_s3(a):
-                log.warning("not removing %s from iCloud: its archived copy didn't check out", a.filename)
+            bad = [] if self._erased(a) else self._bad_copies(a)
+            if bad:
+                self._archive_again(a, bad)
                 continue
             try:
                 self.cloud.delete(a)
@@ -57,8 +58,26 @@ class FreeUp:
                 and all(v.kind in files and int(files[v.kind]["size"]) == v.size for v in a.versions)
                 and row.get("previews_version", 0) >= 1)
 
-    def _still_in_s3(self, a) -> bool:
-        return all(self.store.size(self.cfg.photo_key(f["key"])) == int(f["size"]) for f in self.book.get(a.id)["files"].values())
+    def _bad_copies(self, a) -> list[tuple[str, dict, int | None]]:
+        """[(version kind, ledger file, size in S3)] for archived files that aren't in S3 at the size archived."""
+        bad = []
+        for kind, f in self.book.get(a.id)["files"].items():
+            found = self.store.size(self.cfg.photo_key(f["key"]))
+            if found != int(f["size"]):
+                bad.append((kind, f, found))
+        return bad
+
+    def _archive_again(self, a, bad: list[tuple[str, dict, int | None]]) -> None:
+        """Keep it in iCloud, and forget those files so the next run downloads them again (under a name of their
+        own if another photo has the name now: usually two photos called FullSizeRender.heic or IMG_0092.MOV in
+        the same month, archived before November 2026, when one could overwrite the other)."""
+        for kind, f, found in bad:
+            log.warning("not removing %s from iCloud: the archive has %s under %s, not its %s bytes; archiving it "
+                        "again next run", a.filename, "nothing" if found is None else f"{found:,} bytes", f["key"], f"{int(f['size']):,}")
+        gone = {kind for kind, _, _ in bad}
+        row = self.book.get(a.id)
+        self.book.update(a.id, files={k: f for k, f in row["files"].items() if k not in gone},
+                         paths={k: r for k, r in (row.get("paths") or {}).items() if k not in gone})
 
 
 def mark_gone(book: Book, assets) -> None:

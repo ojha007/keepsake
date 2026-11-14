@@ -64,10 +64,11 @@ archiver/
 api/app/
   api.py            the Lambda entry point; web/ is the HTTP layer (request, router, middleware)
   routes/           one module per area; each route says who may call it (Access.PUBLIC / MEMBER / ADMIN)
-  services/         the logic routes and jobs share: places, library, cards, months, backfill, dates, merge, storage ...
+  services/         the logic routes and jobs share: places, library, cards, months, trips, backfill, dates, merge, storage ...
   store/            DynamoDB, S3 Vectors and AWS clients, used as store.<name> (settings, rows, households, accounts,
                     photos, vectors, embeddings)
-  indexer.py        the indexer Lambda; the work is in indexing/ (items, faces, collections, tags, months, geo)
+  indexer.py        the indexer Lambda; the work is in indexing/ (items, faces, collections, tags, months, geo, placenames)
+  data/             place names (GeoNames), rebuilt with api/tools/build_placenames.py
   background.py     background jobs by name (worker.py runs them from the queue)
 ```
 

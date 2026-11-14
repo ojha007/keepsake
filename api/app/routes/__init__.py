@@ -12,4 +12,5 @@ from routes import (  # noqa: F401 - imported to register their routes
     session,
     shares,
     storage,
+    trips,
 )

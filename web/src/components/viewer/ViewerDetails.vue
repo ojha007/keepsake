@@ -45,9 +45,19 @@ const mapsUrl = computed(() => (props.detail?.gps ? `https://maps.google.com/?q=
     <dl class="facts">
       <div><dt>From</dt><dd>{{ accountName(item.account) }}'s iCloud</dd></div>
       <div v-if="detail?.camera"><dt>Camera</dt><dd>{{ detail.camera }}</dd></div>
-      <div v-if="mapsUrl"><dt>Place</dt><dd><a :href="mapsUrl" target="_blank" rel="noopener">Open in Maps ↗</a></dd></div>
+      <div v-if="detail?.location || mapsUrl"><dt>Place</dt><dd>
+        <template v-if="detail?.location">{{ detail.location.label }}<br /></template>
+        <a v-if="mapsUrl" :href="mapsUrl" target="_blank" rel="noopener">Open in Maps ↗</a></dd></div>
       <div v-if="item.w && item.h"><dt>Size</dt><dd>{{ item.w }} × {{ item.h }}</dd></div>
     </dl>
+
+    <section v-if="detail?.location" class="block">
+      <h3>More from here</h3>
+      <div class="chips">
+        <button v-for="p in [detail.location.town, detail.location.country].filter(Boolean)" :key="p.id" class="chip"
+          @click="router.push({ name: 'photos', query: { q: p.name } })">{{ p.name }}</button>
+      </div>
+    </section>
 
     <section v-if="detail?.collections?.length" class="block">
       <h3>Media type</h3>

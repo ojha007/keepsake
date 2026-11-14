@@ -6,6 +6,7 @@
 - **Frees up iCloud.** Each month, photos older than a year are archived and checked. Only if you turn on **Free up iCloud space** are they then removed from iCloud.
 - **Costs a few dollars a year.** Originals go to S3 Glacier Deep Archive, about US$1 per TB per month.
 - **Search like you talk.** Search by people ("Grandma", "my son", "me") and by what's in the photo ("park", "birthday cake", "snow"), plus filters like 2019, "videos" and "selfies".
+- **Places and trips.** Every photo with a location gets its town and country (worked out offline, nothing leaves your account), so you can search "Pokhara" or "me in Japan 2023". Runs of photos away from home become **Trips** on the Albums page.
 - **Sorted like Apple's Photos.** Media types are filled in automatically: Videos, Selfies, Live Photos, Portraits, Panoramas, Slo-mo, Time-lapse, Bursts, Screenshots and RAW.
 - **Tidy up.** Hide photos you don't want to see (Albums → Hidden), or delete them: they wait 30 days in Recently Deleted, then are erased for good.
 - **Private by design.** The photo AI runs on open-source models inside your own account. Sign-in uses WorkOS AuthKit, which supports email + password, Google, Apple and passkeys.
@@ -153,5 +154,6 @@ docs/                  architecture, operations, WorkOS setup, hosting, screensh
 - **Your code:** Keepsake is your code; choose a licence before you share it publicly.
 - **pyicloud, icloudpd and rclone:** MIT.
 - **jina-clip-v1:** Apache-2.0.
+- **Place names:** from [GeoNames](https://www.geonames.org), CC BY 4.0 (`api/app/data/`, rebuilt with `api/tools/build_placenames.py`).
 - **InsightFace buffalo_l face models:** **non-commercial use only**. You'd need a different face model to charge for Keepsake.
 - **Unofficial access to iCloud:** pyicloud uses the same access as iCloud.com. Apple can change iCloud in ways that break it until it's updated. When that happens, runs fail safely and you get an alert; nothing is deleted.

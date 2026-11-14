@@ -20,15 +20,16 @@ export function forgetSearches() {
 
 /**
  * @param text what's in the search box
- * @param sources { people: [{name, aliases}], types: [{id, name}], years: ["2024", ...], recent: ["..."] }
- * @returns [{ kind: "recent" | "person" | "type" | "year", label, value, icon }]: `value` is the whole search
+ * @param sources { people: [{name, aliases}], types: [{id, name}], places: [{name, country}], years: ["2024", ...], recent: ["..."] }
+ * @returns [{ kind: "recent" | "person" | "place" | "type" | "year", label, value, icon }]: `value` is the whole search
  */
-export function suggest(text, { people = [], types = [], years = [], recent = [] } = {}, limit = 8) {
+export function suggest(text, { people = [], types = [], places = [], years = [], recent = [] } = {}, limit = 8) {
   const q = text.replace(/\s+/g, " ").trimStart();
   if (!q.trim()) {
     return [
       ...recent.slice(0, 4).map((r) => ({ kind: "recent", label: r, value: r, icon: "clock" })),
       ...people.filter((p) => p.name).slice(0, 4).map((p) => ({ kind: "person", label: p.name, value: p.name, icon: "person" })),
+      ...places.filter((p) => !p.country).slice(0, 2).map((p) => ({ kind: "place", label: p.name, value: p.name, icon: "map" })),
       ...types.slice(0, 3).map((t) => ({ kind: "type", label: t.name, value: t.name.toLowerCase(), icon: `media-${t.id}` })),
     ].slice(0, limit);
   }
@@ -50,6 +51,9 @@ export function suggest(text, { people = [], types = [], years = [], recent = []
     const names = [p.name, ...(p.aliases || [])].filter(Boolean);
     const hit = names.find(starts);
     if (hit) out.push({ kind: "person", label: hit, value: complete(hit), icon: "person", hint: hit !== p.name ? p.name : "" });
+  }
+  for (const p of places) {
+    if (starts(p.name)) out.push({ kind: "place", label: p.name, value: complete(p.name), icon: "map" });
   }
   for (const t of types) {
     if (starts(t.name)) out.push({ kind: "type", label: t.name, value: complete(t.name.toLowerCase()), icon: `media-${t.id}` });

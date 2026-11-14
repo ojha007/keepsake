@@ -4,6 +4,7 @@
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import Icon from "@/components/ui/Icon.vue";
+import TripCards from "@/components/albums/TripCards.vue";
 import { cropPosition } from "@/lib/layout.js";
 import { api } from "@/lib/api.js";
 import { plural } from "@/lib/format.js";
@@ -15,10 +16,12 @@ const favCount = ref(0);
 const favCover = ref(null);
 const name = ref("");
 const collections = ref(null);
+const trips = ref([]);
 const places = ref(null);
 
 onMounted(async () => {
   api.collections().then((d) => { collections.value = d.collections; }).catch(() => { collections.value = []; });
+  api.trips(session.account).then((d) => { trips.value = d.trips; }).catch(() => { trips.value = []; });
   api.places().then((d) => { places.value = d; }).catch(() => { places.value = null; });
   try {
     const [a, f] = await Promise.all([api.albums(), api.favorites()]);
@@ -66,6 +69,11 @@ async function create() {
     </div>
     <p v-if="albums && !albums.length" class="muted empty">No family albums yet. Create one above, or from any photo.</p>
 
+    <section v-if="trips.length" class="trips-block" aria-labelledby="trips-h">
+      <h2 id="trips-h" class="sub"><Icon name="plane" :size="18" /> Trips</h2>
+      <TripCards :trips="trips" />
+    </section>
+
     <section v-if="collections === null || collections.length" class="types" aria-labelledby="types-h">
       <h2 id="types-h" class="sub">Media types</h2>
       <div class="type-list">
@@ -103,6 +111,8 @@ async function create() {
 </template>
 
 <style scoped>
+.trips-block { margin-top: 26px; }
+.trips-block .sub { display: flex; align-items: center; gap: 6px; }
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; }
 .new { display: flex; gap: 8px; flex: 0 1 380px; }
 .intro { margin: 6px 0 18px; }

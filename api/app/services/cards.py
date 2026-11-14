@@ -7,6 +7,7 @@ import store
 from services import places
 from services.links import url
 from web.http import Request
+from indexing.placenames import label
 
 
 def focus(item: dict) -> list[float] | None:
@@ -44,7 +45,8 @@ def card(item: dict, people: dict[str, dict], favs: set[str] | None = None) -> d
     return {"id": item["id"], "account": item["member"], "type": item["type"], "taken_at": item["taken_at"],
             "duration": item.get("duration"), "thumb_url": url(item["thumb"]), "preview_url": url(item["preview"]),
             "people": names, "w": item.get("width"), "h": item.get("height"), "archived": item.get("archived", True),
-            "fav": item["id"] in favs if favs is not None else False, "focus": focus(item)}
+            "fav": item["id"] in favs if favs is not None else False, "focus": focus(item),
+            "where": label(item.get("place"))}
 
 
 class CardMaker:

@@ -241,6 +241,18 @@ def test_frees_icloud_space_only_for_verified_assets(aws, monkeypatch):
     assert rows["A0"]["deleted_at"] and not rows["A2"].get("deleted_at")
     assert st.fields["ledger"]["freed_bytes"] == 100 + 101 and st.fields["ledger"]["freed_files"] == 2
 
+    # A2 is archived again (its name is taken by the file that's there now, so under a name of its own),
+    # and removed from iCloud once its new copy checks out
+    damaged = rows["A2"]["files"].get("original")
+    assert damaged is None and not rows["A2"].get("paths", {}).get("original")
+    cloud.fail = set()
+    code, st, _ = run(aws, cloud, monkeypatch, DELETE_FROM_ICLOUD="true")
+    rows = ledger.load(HH, ACC)
+    assert code == 0 and "A2" in cloud.deleted
+    new_key = rows["A2"]["files"]["original"]["key"]
+    assert new_key != rows["A0"]["files"]["original"]["key"] and "-A2" in new_key
+    assert boto3.client("s3").head_object(Bucket=BUCKET, Key=f"{PREFIX}/photos/{new_key}")["ContentLength"] == 102
+
 
 def test_items_deleted_on_a_phone_are_noted(aws, monkeypatch):
     a = make_asset("A1", "IMG_1.HEIC", days_ago(400))

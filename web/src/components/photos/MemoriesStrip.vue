@@ -42,4 +42,10 @@ h2 { font-family: var(--font-display); font-size: 18px; margin: 0 0 8px; }
 .label { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 10px 10px; display: grid; text-align: left; color: #fff; font-size: 12px;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.65)); }
 .label b { font-size: 15px; }
+@media (max-width: 640px) {
+  .mem { flex-basis: 116px; height: 148px; border-radius: 14px; }
+  .label { padding: 20px 8px 8px; font-size: 11px; }
+  .label b { font-size: 13px; }
+  h2 { font-size: 16px; margin-bottom: 6px; }
+}
 </style>

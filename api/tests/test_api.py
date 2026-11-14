@@ -838,7 +838,7 @@ def test_download_names_cannot_break_the_header(env):
 
 # ---------- every route goes through the middleware ----------
 SAMPLE = {"item": "0" * 20, "album": "0" * 12, "person": "0" * 12, "account": "amir", "email": "x@y.com",
-          "token": "t" * 24, "collection": "videos"}
+          "token": "t" * 24, "collection": "videos", "trip": "0" * 12}
 PUBLIC = {("GET", "/api/auth/login"), ("GET", "/api/auth/callback"), ("POST", "/api/auth/logout"),
           ("GET", "/api/public/shares/{token}")}
 
@@ -1003,7 +1003,9 @@ def test_backfill_gives_photos_their_real_date(env):
         w.put_item(Item={"pk": "ASSET#home#amir", "sk": "A83", "created": "2026-11-01T09:00:00+00:00",
                          "files": {"original": {"key": rel(83), "size": 4}}})
 
-    api.handler({"job": "backfill"}, None)
+    # out of time straight away: it queues itself to carry on in the worker, which finishes the job
+    assert api.handler({"job": "backfill", "budget": 0}, None) == {"updated": 0, "continues": True}
+    assert [m["job"] for _, m, _ in env["sqs"].sent] == ["backfill"]
 
     assert store.get_item(beach)["taken_at"] == "2018-07-14T05:30:00Z"
     assert store.get_item(hidden)["taken_at"] == "2017-01-02T00:00:00Z"   # hidden photos too
@@ -1018,3 +1020,49 @@ def test_backfill_gives_photos_their_real_date(env):
     assert [i["id"] for i in call("GET", "/api/search", {"q": "beach 2018"}, sid=sid)[1]["items"]] == [beach]
     api.handler({"job": "backfill"}, None)  # running it again changes nothing
     assert store.get_item(beach)["taken_at"] == "2018-07-14T05:30:00Z"
+
+
+def test_places_search_and_trips(env):
+    """Photos get the town and country they were taken in, can be searched by them, and runs of photos away
+    from home become trips."""
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    sydney, tokyo, kyoto = {"lat": -33.87, "lon": 151.21}, {"lat": 35.68, "lon": 139.69}, {"lat": 35.01, "lon": 135.77}
+    n = 300
+    for day in range(1, 21):  # home: Sydney
+        add_item(n := n + 1, "home", "amir", f"2024-03-{day:02d}T01:00:00Z", "park", gps=sydney)
+    japan = [add_item(n := n + 1, "home", "amir", f"2024-04-{day:02d}T0{h}:00:00Z", "temple", gps=g)
+             for day in range(2, 6) for h, g in ((1, tokyo), (2, kyoto))]
+    add_item(n := n + 1, "home", "amir", "2024-04-07T01:00:00Z", "park", gps=sydney)  # back home
+    no_gps = add_item(n := n + 1, "home", "amir", "2024-04-03T09:00:00Z", "food")    # on the trip, no location
+
+    detail = call("GET", f"/api/items/{japan[0]}", sid=sid)[1]
+    assert detail["location"]["label"] == "Tokyo, Japan" and detail["where"] == "Tokyo, Japan"
+    assert detail["location"]["country"] == {"id": "in:jp", "name": "Japan"}
+
+    ids = lambda q: [i["id"] for i in call("GET", "/api/search", {"q": q}, sid=sid)[1]["items"]]  # noqa: E731
+    assert sorted(ids("Japan")) == sorted(japan)
+    assert len(ids("me in kyoto")) == 4 and set(ids("me in kyoto")) < set(japan)
+    assert ids("Kyoto 2023") == []
+    assert call("GET", "/api/search", {"q": "Tokyo"}, sid=sid)[1]["parsed"]["place"] == "Tokyo"
+    locations = call("GET", "/api/locations", sid=sid)[1]["places"]
+    assert [p["name"] for p in locations][:2] == ["Australia", "Sydney"] and {"Japan", "Tokyo", "Kyoto"} <= {p["name"] for p in locations}
+
+    # photos indexed before places existed get theirs from backfill, even when it runs out of time and carries on
+    store.table().update_item(Key={"pk": f"ITEM#{japan[1]}", "sk": "META"}, UpdateExpression="REMOVE place")
+    assert api.handler({"job": "backfill", "budget": 0}, None)["continues"] is True
+    assert store.get_item(japan[1])["place"]["city"] == "Kyoto"
+
+    api.handler({"job": "trips"}, None)
+    trips = call("GET", "/api/trips", sid=sid)[1]["trips"]
+    assert len(trips) == 1 and trips[0]["title"] == "Japan" and trips[0]["towns"] == ["Tokyo", "Kyoto"] and trips[0]["count"] == 8
+    trip = call("GET", f"/api/trips/{trips[0]['id']}", sid=sid)[1]
+    got = [i["id"] for i in trip["items"]]
+    assert set(got) == set(japan) | {no_gps} and got[0] == japan[0]  # every photo of those days, oldest first
+    assert call("GET", "/api/trips/" + "f" * 12, sid=sid)[0] == 404
+
+    # hiding a photo takes it out of its places (and back when it's unhidden)
+    call("POST", "/api/items/hide", body={"item_ids": [japan[0]]}, sid=sid)
+    assert japan[0] not in ids("Japan")
+    call("POST", "/api/items/hide", body={"item_ids": [japan[0]], "hidden": False}, sid=sid)
+    assert japan[0] in ids("Japan")

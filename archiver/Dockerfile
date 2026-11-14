@@ -39,12 +39,14 @@ RUN python /tmp/fetch_models.py image faces && rm /tmp/fetch_models.py && chmod 
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --create-home --uid 1000 archiver
-COPY --chmod=0755 archive.py ledger.py archive.sh make_previews.py analyze.py state.py staging.py /usr/local/bin/
-COPY archiving /usr/local/bin/archiving
-COPY icloud /usr/local/bin/icloud
-COPY previewing /usr/local/bin/previewing
+# our code in a folder of its own: /usr/local/bin already has pip's command-line tools (pyicloud's is called "icloud")
+COPY --chmod=0755 archive.py ledger.py archive.sh make_previews.py analyze.py state.py staging.py /opt/keepsake/
+COPY archiving /opt/keepsake/archiving
+COPY icloud /opt/keepsake/icloud
+COPY previewing /opt/keepsake/previewing
+ENV PATH=/opt/keepsake:$PATH
 
 USER archiver
 WORKDIR /home/archiver
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["python", "/usr/local/bin/archive.py"]
+CMD ["python", "/opt/keepsake/archive.py"]

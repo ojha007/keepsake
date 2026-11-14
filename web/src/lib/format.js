@@ -7,6 +7,23 @@ export function formatLongDate(iso) {
   return formatDate(iso, { weekday: "short", day: "numeric", month: "long", year: "numeric" });
 }
 
+/** "Apr 2 – 5, 2024", "Mar 30 – Apr 5, 2024", or one day: "Apr 2, 2024" (in the browser's own words). */
+export function formatSpan(startIso, endIso) {
+  const a = new Date(startIso);
+  const b = new Date(endIso);
+  try {
+    return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).formatRange(a, b);
+  } catch {
+    return a.toDateString() === b.toDateString() ? formatDate(startIso) : `${formatDate(startIso)} – ${formatDate(endIso)}`;
+  }
+}
+
+/** Whole days from the first to the last photo, counting both: "4 days". */
+export function daysBetween(startIso, endIso) {
+  const day = (iso) => Math.floor(new Date(iso).getTime() / 86400000);
+  return day(endIso) - day(startIso) + 1;
+}
+
 export function formatTime(iso) {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }

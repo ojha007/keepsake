@@ -132,7 +132,7 @@ async function remove() {
 
     <p v-if="account.status !== 'linked' && account.message" class="note">{{ account.message }}</p>
     <p class="small run" :class="{ failed: run?.state === 'failed' }">{{ runText }}</p>
-    <div v-if="progress" class="progress" role="progressbar" :aria-valuenow="progress.done" aria-valuemin="0" :aria-valuemax="progress.total">
+    <div v-if="progress" class="progress" role="progressbar" :aria-label="`Archiving ${account.name}`" :aria-valuenow="progress.done" aria-valuemin="0" :aria-valuemax="progress.total">
       <div class="bar"><span :style="{ width: progress.pct + '%' }"></span></div>
       <span class="small muted">{{ progress.done.toLocaleString() }} of {{ progress.total.toLocaleString() }} files · {{ progress.pct }}%</span>
     </div>
@@ -185,7 +185,9 @@ header { display: flex; justify-content: space-between; align-items: flex-start;
 h3 { margin: 0; font-size: 16px; }
 .small { font-size: 13px; margin: 0; }
 .badge { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
-.badge.ok { background: color-mix(in srgb, #2f8f5b 18%, transparent); color: #2f8f5b; }
+.badge.ok { background: color-mix(in srgb, #2f8f5b 16%, transparent); color: #1f6b43; }
+:root[data-theme="dark"] .badge.ok { color: #6fd39b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.ok { color: #6fd39b; } }
 .badge.warn { background: color-mix(in srgb, #c98a1b 20%, transparent); color: #9a6a12; }
 .badge.bad { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
 .note { font-size: 13px; background: var(--surface-2); padding: 8px 10px; border-radius: 10px; margin: 10px 0 0; }

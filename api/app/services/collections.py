@@ -19,6 +19,16 @@ def counts(household: str, accounts: set[str]) -> dict[str, int]:
     return out
 
 
+def place_counts(household: str, accounts: set[str]) -> dict[str, int]:
+    """Photos per place collection ("in:np", "in:np:pokhara") for these accounts."""
+    out: dict[str, int] = {}
+    for r in store.query_all(KeyConditionExpression=Key("pk").eq(f"COLLS#{household}")):
+        member, _, c = r["sk"].partition("#")
+        if member in accounts and c.startswith("in:"):
+            out[c] = out.get(c, 0) + max(0, int(r.get("count", 0)))
+    return out
+
+
 def rows(household: str, c: str, accounts: set[str], before: str, want: int) -> list[dict]:
     """Up to `want` rows of a collection older than `before`, for these accounts, newest first."""
     out: list[dict] = []

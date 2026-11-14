@@ -20,6 +20,7 @@ const props = defineProps({
   groupBy: { type: String, default: "none" }, // "month" or "day": headings that stay at the top while scrolling
   loading: { type: Boolean, default: false },
   hasMore: { type: Boolean, default: false },
+  toolsTo: { type: String, default: null }, // show Layout and Select in the page's toolbar (a CSS selector) instead
   selectable: { type: Boolean, default: true },
   albumId: { type: String, default: null }, // enables "Remove from album"
   place: { type: String, default: "library" }, // library | hidden | deleted: which actions the selection bar offers
@@ -131,12 +132,20 @@ const zoomStyle = computed(() => ({ "--zoom": GRID_ZOOM[gridZoom.value] }));
 
 const onKey = (e) => { if (e.key === "Escape" && selecting.value) clear(); };
 
+// infinite scroll: ask for the next page while the end of the grid is within MORE_PX of the screen. Checked when it
+// comes near and again whenever a page arrives: the observer only reports changes, so if the end was already near
+// when a page finished loading (a fast scroll, a big screen), nothing else would ask.
+const MORE_PX = 800;
 const sentinel = ref(null);
 let observer;
+function maybeMore() {
+  if (!props.hasMore || props.loading || !sentinel.value) return;
+  if (sentinel.value.getBoundingClientRect().top < window.innerHeight + MORE_PX) emit("more");
+}
+watch(() => [props.loading, props.hasMore, props.items.length], () => nextTick(maybeMore));
 onMounted(() => {
-  observer = new IntersectionObserver((e) => {
-    if (e[0].isIntersecting && props.hasMore && !props.loading) emit("more");
-  }, { rootMargin: "800px" });
+  // a fast scroll can report "left" and "came back" together: what counts is the latest
+  observer = new IntersectionObserver((e) => { if (e.at(-1).isIntersecting) maybeMore(); }, { rootMargin: `${MORE_PX}px` });
   if (sentinel.value) observer.observe(sentinel.value);
   document.addEventListener("keydown", onKey);
 });
@@ -157,7 +166,8 @@ function onRemoved(ids) {
 </script>
 
 <template>
-  <div v-if="items.length" class="tools">
+  <Teleport :to="toolsTo || 'body'" :disabled="!toolsTo" defer>
+  <div v-if="items.length" class="tools" :class="{ inline: toolsTo }">
     <div class="seg" role="group" aria-label="Layout">
       <button type="button" :aria-pressed="gridLayout === 'whole'" title="Whole photos" @click="gridLayout = 'whole'">
         <Icon name="layout-whole" :size="16" />
@@ -174,6 +184,7 @@ function onRemoved(ids) {
       <span v-else class="hint">Tap or swipe across photos</span>
     </template>
   </div>
+  </Teleport>
   <div class="grid" :class="[gridLayout, { selecting }]" :style="zoomStyle" v-on="{ ...pinch.handlers, ...drag.handlers }">
     <section v-for="g in groups" :key="g.key" class="group">
       <h3 v-if="g.label" class="month" :class="groupBy" :data-month="g.month">{{ g.label }}
@@ -221,12 +232,13 @@ function onRemoved(ids) {
 
 <style scoped>
 .tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 34px; margin: -6px 0 6px; }
+.tools.inline { margin: 0; min-height: 0; gap: 6px; }
 .seg { display: inline-flex; background: var(--surface-2); border-radius: 999px; padding: 2px; }
 .seg button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; color: var(--muted); font: inherit;
   font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px; cursor: pointer; }
 .seg button svg { fill: currentColor; }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
-@media (max-width: 380px) { .seg button span { display: none; } }
+@media (max-width: 640px) { .seg button span { display: none; } .seg button { padding: 6px 9px; } }
 .hint { font-size: 13px; color: var(--muted); }
 /* pinch changes --zoom; browsers still scroll, but leave two-finger pinching to us */
 .grid { --zoom: 1; touch-action: pan-y; }

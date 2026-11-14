@@ -92,3 +92,6 @@ a { color: var(--accent); }
 /* while photos are selected, toasts (e.g. Undo) sit above the selection bar */
 body:has(.selbar) .toasts { bottom: calc(var(--tabbar) + 96px); }
 @media (max-width: 520px) { body:has(.selbar) .toasts { bottom: calc(var(--tabbar) + 150px); } }
+
+/* text for screen readers only */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

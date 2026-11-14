@@ -115,6 +115,7 @@ const usd = (n) => (n < 0.01 && n > 0 ? "under US$0.01" : `US$${n.toFixed(2)}`);
 .label { font-size: 12px; color: var(--muted); font-weight: 600; }
 .stat b { font-size: 22px; font-family: var(--font-display); }
 .stat.hero b { font-size: 28px; color: var(--accent); }
+.stat.hero .label { color: var(--text); opacity: 0.85; }
 .note { font-size: 12px; color: var(--muted); }
 .per { width: 100%; border-collapse: collapse; font-size: 14px; margin: 4px 0 10px; }
 .per th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 0; }

@@ -7,6 +7,7 @@ import PersonSheet from "@/components/people/PersonSheet.vue";
 import { api } from "@/lib/api.js";
 import { plural } from "@/lib/format.js";
 import { toastError } from "@/lib/session.js";
+import { usePageTitle } from "@/lib/pageTitle.js";
 
 const route = useRoute();
 const router = useRouter();
@@ -27,6 +28,7 @@ async function load() {
 watch(showAll, load, { immediate: true });
 
 const selected = computed(() => people.value.find((p) => p.id === route.params.id) || null);
+usePageTitle(() => selected.value?.name);
 const open = (p) => router.push({ name: "people", params: { id: p.id } });
 const close = () => router.push({ name: "people" });
 function onChanged() {

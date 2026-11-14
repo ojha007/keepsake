@@ -8,9 +8,11 @@ import { usePagedItems } from "@/composables/usePagedItems.js";
 import { api } from "@/lib/api.js";
 import { downloadFiles } from "@/lib/download.js";
 import { plural } from "@/lib/format.js";
+import { usePageTitle } from "@/lib/pageTitle.js";
 
 const route = useRoute();
 const album = ref(null);
+usePageTitle(() => album.value?.name);
 const from = ref("");
 const expires = ref(null);
 const error = ref("");

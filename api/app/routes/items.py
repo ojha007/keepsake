@@ -11,6 +11,7 @@ from services.cards import CardMaker, by_rows, cards, fav_pk
 from services.links import url
 from web.http import Request
 from web.router import Access, router
+from indexing.placenames import label, place_keys
 
 MAX_CARDS = 100
 MAX_RESTORE = 100
@@ -36,7 +37,17 @@ def item_detail(req: Request, item_id: str):
         files = [{**f, "status": "in_icloud"} if f["status"] == "missing" else f for f in files]
     return {**maker.one(it), "gps": it.get("gps"), "camera": it.get("camera"),
             "video_url": url(it["video"]) if it.get("video") else None, "collections": collections.of_item(it),
-            "place": places.NAMES.get(places.place(it), "library"), "faces": faces, "files": files}
+            "place": places.NAMES.get(places.place(it), "library"), "faces": faces, "files": files,
+            "location": _location(it.get("place"))}
+
+
+def _location(place: dict | None) -> dict | None:
+    """Where it was taken, with the place collections to search: {"label": "Pokhara, Nepal", "town": ..., "country": ...}."""
+    keys = place_keys(place)
+    if not keys:
+        return None
+    by_kind = {("country" if k.count(":") == 1 else "town"): {"id": k, "name": n} for k, n in keys.items()}
+    return {"label": label(place), **by_kind}
 
 
 @router.post("/api/items/{item}/restore", access=Access.MEMBER)

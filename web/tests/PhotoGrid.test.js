@@ -4,8 +4,11 @@ import PhotoGrid from "@/components/photos/PhotoGrid.vue";
 import { api } from "@/lib/api.js";
 import { cropPosition, gridLayout, ratio } from "@/lib/layout.js";
 
-globalThis.IntersectionObserver = vi.fn(function () {
+const observers = []; // [{ callback, options }]: so a test can report what the browser would
+globalThis.IntersectionObserver = vi.fn(function (callback, options) {
+  observers.push({ callback, options });
   this.observe = vi.fn();
+  this.unobserve = vi.fn();
   this.disconnect = vi.fn();
 });
 
@@ -91,5 +94,30 @@ describe("layout", () => {
     expect(cropPosition({ w: 300, h: 400 })).toBe("50% 10%");                  // portrait, no faces: lean up
     expect(cropPosition({ w: 300, h: 300, focus: [0.9, 0.9] })).toBe("50% 50%"); // already square
     expect(ratio({ w: 6000, h: 1000 })).toBe(2.4);                             // panoramas are capped
+  });
+});
+
+describe("loading more", () => {
+  const moreObserver = () => observers.findLast((o) => o.options?.rootMargin === "800px");
+  const report = (...states) => moreObserver().callback(states.map((isIntersecting) => ({ isIntersecting })));
+
+  it("asks for the next page when the end comes near, judging by the latest report", async () => {
+    const w = mount(PhotoGrid, { props: { items, hasMore: true }, attachTo: document.body });
+    report(false, true); // a fast scroll: left, then came back, in one batch
+    expect(w.emitted("more")).toHaveLength(1);
+    w.unmount();
+  });
+
+  it("asks again when a page arrives and the end is still near, and stops at the last page", async () => {
+    const w = mount(PhotoGrid, { props: { items, hasMore: true, loading: true }, attachTo: document.body });
+    report(true); // came near while a page was loading: nothing to do yet
+    expect(w.emitted("more")).toBeUndefined();
+    await w.setProps({ loading: false, items: [...items, { ...items[0], id: "c" }] });
+    await new Promise((r) => setTimeout(r));
+    expect(w.emitted("more")).toHaveLength(1); // the end is still on screen (jsdom: everything is at the top)
+    await w.setProps({ hasMore: false, items: [...items] });
+    await new Promise((r) => setTimeout(r));
+    expect(w.emitted("more")).toHaveLength(1);
+    w.unmount();
   });
 });

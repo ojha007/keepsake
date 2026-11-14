@@ -46,6 +46,25 @@ for (const [i, it] of items.entries()) {
   if (it.type === "photo" && i % 29 === 6) c.push("bursts");
   it.collections = c;
 }
+// where they were taken, like the indexer's place names, and two trips (like services/trips.py would find)
+const TOWNS = { mel: ["Melbourne", "Australia", "in:au:melbourne"], syd: ["Sydney", "Australia", "in:au:sydney"],
+  tok: ["Tokyo", "Japan", "in:jp:tokyo"], kyo: ["Kyoto", "Japan", "in:jp:kyoto"], hob: ["Hobart", "Australia", "in:au:hobart"] };
+const COUNTRY = { Australia: "in:au", Japan: "in:jp" };
+for (const [i, it] of items.entries()) {
+  if (i >= 40 && i < 64) it.gps = i % 2 ? { lat: 35.68, lon: 139.69 } : { lat: 35.01, lon: 135.77 }; // Japan
+  if (i >= 120 && i < 132) it.gps = { lat: -42.88, lon: 147.33 };                                    // Tasmania
+  const g = it.gps;
+  const town = !g ? null : g.lat > 30 ? (g.lon > 137 ? "tok" : "kyo") : g.lat < -40 ? "hob" : g.lat < -35 ? "mel" : "syd";
+  it.where = town ? `${TOWNS[town][0]}, ${TOWNS[town][1]}` : "";
+  it.town = town;
+}
+const TRIPS = [
+  { id: "a00000000001", title: "Japan", towns: ["Tokyo", "Kyoto"], countries: ["Japan"], ids: items.slice(40, 64).map((i) => i.id) },
+  { id: "a00000000002", title: "Hobart", towns: ["Hobart"], countries: ["Australia"], ids: items.slice(120, 132).map((i) => i.id) },
+].map((t) => {
+  const its = t.ids.map((id) => items.find((i) => i.id === id));
+  return { ...t, start: its.at(-1).taken_at, end: its[0].taken_at, count: its.length, coverId: its[Math.floor(its.length / 2)].id };
+});
 const COLLECTIONS = { videos: "Videos", selfies: "Selfies", live: "Live Photos", portrait: "Portraits", panoramas: "Panoramas",
   timelapse: "Time-lapse", slomo: "Slo-mo", bursts: "Bursts", screenshots: "Screenshots", raw: "RAW" };
 const byId = new Map(items.map((it) => [it.id, it]));
@@ -116,8 +135,10 @@ function route(method, path, q, body) {
   }
   if (path === "/api/search") {
     const words = (q.q || "").toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = forAccount(q).filter((i) => words.some((w) => i.people.some((p) => p.toLowerCase() === w) || i.taken_at.startsWith(w)));
-    return { items: hits.slice(0, 100).map(card), next: null, parsed: { people: [], text: q.q, year: null, videos_only: false } };
+    const hits = forAccount(q).filter((i) => words.some((w) => i.people.some((p) => p.toLowerCase() === w) || i.taken_at.startsWith(w)
+      || i.where.toLowerCase().split(/[ ,]+/).includes(w)));
+    const place = Object.values(TOWNS).flat().find((n) => words.includes(n.toLowerCase())) || null;
+    return { items: hits.slice(0, 100).map(card), next: null, parsed: { people: [], text: place ? "" : q.q, year: null, videos_only: false, place } };
   }
   if (path === "/api/memories") {
     const md = new Date().toISOString().slice(5, 10);
@@ -132,7 +153,9 @@ function route(method, path, q, body) {
   if ((m = path.match(/^\/api\/items\/([0-9a-f]{20})$/))) {
     const it = byId.get(m[1]);
     const name = `IMG_${parseInt(it.id, 16).toString().padStart(4, "0")}.HEIC`;
-    return { ...card(it), video_url: it.type === "live" ? `/media/mock/videos/${it.id}.mp4` : null, // (no real video in the sample data) camera: "iPhone 15 Pro",
+    const t = it.town && TOWNS[it.town];
+    const location = t ? { label: it.where, town: { id: t[2], name: t[0] }, country: { id: COUNTRY[t[1]], name: t[1] } } : null;
+    return { ...card(it), location, video_url: it.type === "live" ? `/media/mock/videos/${it.id}.mp4` : null, // (no real video in the sample data) camera: "iPhone 15 Pro",
       collections: it.place ? [] : it.collections.map((id) => ({ id, name: COLLECTIONS[id] })),
       place: it.place || "library",
       faces: it.people.map((n) => ({ person_id: PEOPLE.find((p) => p.name === n).id, name: n, box: {} })),
@@ -174,6 +197,27 @@ function route(method, path, q, body) {
     const r = page(inPlace("deleted"), q.before, 60);
     for (const c of r.items) c.days_left = 30 - Math.floor((now() - byId.get(c.id).trashed) / DAY);
     return { ...r, days: 30 };
+  }
+  if (path === "/api/trips") {
+    return { trips: TRIPS.map((t) => ({ ...t, ids: undefined, cover: card(items.find((i) => i.id === t.coverId)) })) };
+  }
+  if (path.startsWith("/api/trips/")) {
+    const t = TRIPS.find((x) => x.id === path.split("/").pop());
+    if (!t) return [404, { error: "That trip isn't here any more." }];
+    return { trip: { ...t, ids: undefined, cover: card(items.find((i) => i.id === t.coverId)) },
+      items: t.ids.map((id) => card(items.find((i) => i.id === id))).reverse(), next: null };
+  }
+  if (path === "/api/locations") {
+    const n = {};
+    for (const it of forAccount(q)) {
+      if (!it.town) continue;
+      const [town, country, key] = TOWNS[it.town];
+      n[key] = n[key] || { id: key, name: town, count: 0, country: false };
+      n[COUNTRY[country]] = n[COUNTRY[country]] || { id: COUNTRY[country], name: country, count: 0, country: true };
+      n[key].count += 1;
+      n[COUNTRY[country]].count += 1;
+    }
+    return { places: Object.values(n).sort((a, b) => b.count - a.count) };
   }
   if (path === "/api/places") return { hidden: inPlace("hidden").length, deleted: inPlace("deleted").length };
   if (path === "/api/trash/empty") {

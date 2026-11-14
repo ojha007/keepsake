@@ -5,6 +5,7 @@ import Icon from "@/components/ui/Icon.vue";
 import { useCarousel } from "@/composables/useCarousel.js";
 import { useDetailsPanel } from "@/composables/useDetailsPanel.js";
 import { useDragToClose } from "@/composables/useDragToClose.js";
+import { useFocusTrap } from "@/composables/useFocusTrap.js";
 import { useKeyboard } from "@/composables/useKeyboard.js";
 import { usePagedItems } from "@/composables/usePagedItems.js";
 import { ICONS } from "@/lib/icons.js";
@@ -275,5 +276,34 @@ describe("grid zoom", async () => {
     expect(gridZoom.value).toBe(GRID_ZOOM.length - 1);
     for (let i = 0; i < 10; i++) zoomGrid(-1);
     expect(gridZoom.value).toBe(0);
+  });
+});
+
+describe("useFocusTrap", () => {
+  const Dialog = {
+    setup() {
+      const root = ref(null);
+      useFocusTrap(root, { initial: ".first" });
+      return { root };
+    },
+    template: `<div ref="root" tabindex="-1" role="dialog"><button class="first">A</button><button hidden>B</button>
+      <button class="last">C</button></div>`,
+  };
+  const tab = (shiftKey = false) => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }));
+
+  it("moves focus in, keeps Tab inside, and gives focus back on close", async () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    const w = mount(Dialog, { attachTo: document.body });
+    await tick();
+    expect(document.activeElement.className).toBe("first");
+    tab(true); // Shift+Tab from the first goes round to the last (the hidden one is skipped)
+    expect(document.activeElement.className).toBe("last");
+    tab(); // Tab from the last goes round to the first
+    expect(document.activeElement.className).toBe("first");
+    w.unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 });

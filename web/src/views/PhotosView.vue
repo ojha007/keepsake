@@ -15,16 +15,19 @@ import TimelineRail from "@/components/photos/TimelineRail.vue";
 import { api } from "@/lib/api.js";
 import { searchSummary } from "@/lib/searchSummary.js";
 import { session, setAccountFilter, toast } from "@/lib/session.js";
+import { useMediaQuery } from "@/composables/useMediaQuery.js";
 import { useMonthAtTop } from "@/composables/useMonthAtTop.js";
 import { usePagedItems } from "@/composables/usePagedItems.js";
 import { VIEWS, usePhotoViews } from "@/composables/usePhotoViews.js";
 import { useTimelineJump } from "@/composables/useTimelineJump.js";
 import { useViewer } from "@/composables/useViewer.js";
+import { usePageTitle } from "@/lib/pageTitle.js";
 
 const route = useRoute();
 const router = useRouter();
 const query = computed(() => (route.query.q || "").toString());
 const searching = computed(() => Boolean(query.value));
+usePageTitle(() => query.value ? `“${query.value}”` : "Photos");
 const account = computed({ get: () => session.account, set: (id) => { setAccountFilter(id); } });
 
 // the library's shape: photos per month (the year rail) and each month's cover (Years and Months)
@@ -52,6 +55,7 @@ const views = usePhotoViews({ months, covers, searching, jump: jumps.jump });
 const { view, cards, years, monthsByYear, groupBy } = views;
 const current = useMonthAtTop(items);
 const viewer = useViewer(items);
+const narrow = useMediaQuery("(max-width: 640px)"); // phones: the person filter becomes a menu
 
 watch([query, account], () => {
   jumps.reset();
@@ -70,16 +74,17 @@ function search(text) {
 
 <template>
   <main class="page" :class="{ 'with-rail': showRail }">
+    <h1 class="sr-only">{{ query ? "Search results" : "Photos" }}</h1>
     <AccountAlerts />
     <SearchBar :model-value="query" @search="search" />
-    <div class="filters">
-      <MemberFilter v-model="account" :accounts="session.accounts" />
-      <p v-if="summary" class="summary">{{ summary }}</p>
+    <p v-if="summary" class="summary">{{ summary }}</p>
+    <div class="toolbar">
+      <MemberFilter v-model="account" :accounts="session.accounts" :compact="narrow" />
+      <nav v-if="!query && months.length" class="views" aria-label="View by">
+        <button v-for="[v, label] in VIEWS" :key="v" type="button" :aria-pressed="view === v" @click="view = v">{{ label }}</button>
+      </nav>
+      <div id="grid-tools" class="grid-tools"></div>
     </div>
-
-    <nav v-if="!query && months.length" class="views" aria-label="View by">
-      <button v-for="[v, label] in VIEWS" :key="v" type="button" :aria-pressed="view === v" @click="view = v">{{ label }}</button>
-    </nav>
 
     <template v-if="cards">
       <PeriodCards v-if="view === 'years'" :periods="years" size="year" @pick="views.pickYear" />
@@ -93,7 +98,7 @@ function search(text) {
       <div v-if="hasNewer && !query" class="newer">
         <button class="btn small" :disabled="loadingNewer" @click="jumps.loadNewer">{{ loadingNewer ? "Loading…" : "↑ Show newer photos" }}</button>
       </div>
-      <PhotoGrid :items="items" :group-by="groupBy" :loading="loading" :has-more="hasMore" @open="viewer.open" @more="more" />
+      <PhotoGrid :items="items" :group-by="groupBy" tools-to="#grid-tools" :loading="loading" :has-more="hasMore" @open="viewer.open" @more="more" />
       <TimelineRail v-if="showRail" :months="months" :current="current" @jump="jumps.jump" />
       <button v-if="jumpedTo && !query" class="btn small primary to-newest" @click="jumps.backToNewest">↑ Back to newest</button>
     </template>
@@ -115,17 +120,22 @@ function search(text) {
 </template>
 
 <style scoped>
-.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
-.summary { color: var(--muted); font-size: 13px; margin: 0; }
+/* one row: whose photos · Years Months Days All Photos · layout and Select (from PhotoGrid) */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; }
+.grid-tools { margin-left: auto; }
+.grid-tools:empty { display: none; }
+.summary { color: var(--muted); font-size: 13px; margin: -2px 0 10px; }
 @media (hover: hover) { .with-rail { padding-right: 56px; } }
 .newer { display: flex; justify-content: center; margin: 4px 0 10px; }
 /* Years · Months · Days · All Photos */
-.views { display: flex; justify-content: center; margin: 2px 0 16px; }
-.views { width: max-content; max-width: 100%; margin-inline: auto; padding: 3px; border-radius: 999px; background: var(--surface-2); gap: 2px; }
+.views { display: flex; width: max-content; max-width: 100%; padding: 3px; border-radius: 999px; background: var(--surface-2); gap: 2px; }
 .views button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px;
   border-radius: 999px; cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s; }
 .views button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14); }
-@media (max-width: 380px) { .views button { padding: 7px 10px; font-size: 12px; } }
+@media (max-width: 640px) { /* two rows: the views across the width, then whose photos · layout and Select */
+  .views { order: -1; flex-basis: 100%; width: auto; }
+  .views button { flex: 1; padding: 7px 4px; font-size: 13px; }
+}
 .year-block + .year-block { margin-top: 22px; }
 .year { font-family: var(--font-display); font-size: 24px; margin: 4px 2px 10px; }
 .to-newest { position: fixed; z-index: 30; right: 60px; bottom: calc(16px + var(--tabbar)); box-shadow: var(--shadow); }

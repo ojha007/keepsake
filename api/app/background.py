@@ -5,16 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import jobs
-from services import albums, backfill, library, merge, storage, tasks
+from services import albums, backfill, library, merge, storage, tasks, trips
 
 
 def daily(job: dict) -> dict:
-    """Once a day: sign-in expiry emails, storage numbers, and erasing what's been in Recently Deleted long enough."""
+    """Once a day: sign-in expiry emails, storage numbers, trips, and erasing what's been in Recently Deleted long enough."""
     try:
         tasks.erase()
     except Exception as e:  # noqa: BLE001 - not set up yet (older deployment): the rest still runs
         print(f"erase not queued: {e}")
-    return {"sessions": jobs.check_sessions(job), "storage": storage.storage_stats()}
+    return {"sessions": jobs.check_sessions(job), "storage": storage.storage_stats(), "trips": trips.update_trips()}
 
 
 JOBS: dict[str, Callable[[dict], object]] = {
@@ -27,6 +27,7 @@ JOBS: dict[str, Callable[[dict], object]] = {
     "merge": merge.merge_people,
     "move_photos": library.move_photos,
     "clear_album": albums.clear_album,
+    "trips": trips.update_trips,
 }
 
 

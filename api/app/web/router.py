@@ -30,6 +30,7 @@ PARAMS = {  # placeholder -> what it must look like
     "email": r"[^/]+",
     "token": r"[A-Za-z0-9_-]{20,64}",
     "collection": r"[a-z]{2,12}",
+    "trip": r"[0-9a-f]{12}",
 }
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 

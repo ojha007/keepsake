@@ -347,7 +347,7 @@ cmd_backfill() {
   say "Updating existing photos for the map and the timeline (runs in the background)"
   aws lambda invoke --function-name "$(setting project keepsake)-api" --invocation-type Event \
     --cli-binary-format raw-in-base64-out --payload '{"job":"backfill"}' /dev/null >/dev/null
-  ok "Started. Photos indexed earlier appear on the map and in the year rail within a few minutes."
+  ok "Started. A few minutes for most libraries; one with thousands of photos to re-date can take 20-30 minutes (it carries on by itself)."
 }
 
 cmd_retry_indexing() {

@@ -42,7 +42,7 @@ from archiving.s3 import Store  # noqa: E402
 def main() -> int:
     signal.signal(signal.SIGTERM, _stopped)
     if os.environ.get("ARCHIVER_ENGINE") == "icloudpd":
-        os.execv("/usr/local/bin/archive.sh", ["archive.sh"])
+        os.execv(str(Path(__file__).with_name("archive.sh")), ["archive.sh"])
     import icloud
     import ledger
     import state

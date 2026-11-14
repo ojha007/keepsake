@@ -7,6 +7,7 @@ import { useKeyboard } from "@/composables/useKeyboard.js";
 import { useScrollLock } from "@/composables/useScrollLock.js";
 import { useWakeLock } from "@/composables/useWakeLock.js";
 import { formatLongDate } from "@/lib/format.js";
+import { useFocusTrap } from "@/composables/useFocusTrap.js";
 
 const props = defineProps({
   items: { type: Array, required: true },
@@ -21,6 +22,8 @@ const item = computed(() => props.items[index.value]);
 const src = (it) => it?.preview_url || it?.thumb_url;
 const ended = computed(() => !playing.value && index.value === props.items.length - 1);
 let timer = null;
+const dialog = ref(null);
+useFocusTrap(dialog, { initial: 'button[aria-label="Pause"], button[aria-label="Play"]' });
 
 function go(d) {
   const next = index.value + d;
@@ -68,7 +71,7 @@ onBeforeUnmount(() => clearTimeout(timer));
 </script>
 
 <template>
-  <div class="slideshow" role="dialog" aria-modal="true" aria-label="Slideshow">
+  <div ref="dialog" tabindex="-1" class="slideshow" role="dialog" aria-modal="true" aria-label="Slideshow">
     <div class="stage" @pointerdown="down" @pointerup="up">
       <Transition name="fade">
         <img :key="item.id" :src="src(item)" :alt="formatLongDate(item.taken_at)" draggable="false" class="photo" />
@@ -87,6 +90,7 @@ onBeforeUnmount(() => clearTimeout(timer));
 </template>
 
 <style scoped>
+.slideshow:focus { outline: none; }
 .slideshow { position: fixed; inset: 0; z-index: 60; background: #000; color: #f2ede8; }
 .stage { position: absolute; inset: 0; touch-action: none; cursor: pointer; }
 .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }

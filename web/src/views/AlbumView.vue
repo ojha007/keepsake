@@ -11,6 +11,7 @@ import { plural } from "@/lib/format.js";
 import { toast, toastError } from "@/lib/session.js";
 import { usePagedItems } from "@/composables/usePagedItems.js";
 import { useViewer } from "@/composables/useViewer.js";
+import { usePageTitle } from "@/lib/pageTitle.js";
 
 const route = useRoute();
 const router = useRouter();
@@ -18,10 +19,11 @@ const album = ref(null);
 const isFavs = computed(() => route.params.id === "favorites");
 const sharing = ref(false);
 const showing = ref(false); // the slideshow
-const { items, loading, hasMore, load, more } = usePagedItems(
+const { items, loading, loaded, hasMore, load, more } = usePagedItems(
   (cursor) => (isFavs.value ? api.favorites() : api.album(route.params.id, cursor)),
   { onPage: (d) => { album.value = d.album || { name: "Your favourites", count: d.items.length }; } });
 const viewer = useViewer(items);
+usePageTitle(() => album.value?.name);
 watch(() => route.params.id, (id) => id && load(), { immediate: true });
 
 async function rename() {
@@ -64,6 +66,10 @@ function onRemoved(id) {
 <template>
   <main class="page">
     <RouterLink to="/albums" class="back">‹ Albums</RouterLink>
+    <div v-if="loaded && !album" class="missing">
+      <h1 class="section-title">Album not found</h1>
+      <p class="muted">It may have been deleted. <RouterLink to="/albums">See all albums</RouterLink></p>
+    </div>
     <div v-if="album" class="head">
       <div>
         <h1 class="section-title">{{ album.name }}</h1>
@@ -91,6 +97,7 @@ function onRemoved(id) {
 </template>
 
 <style scoped>
+.missing { padding: 24px 0; }
 .back { display: inline-block; margin-top: 16px; color: var(--muted); text-decoration: none; font-size: 14px; }
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 10px; margin-bottom: 14px; }
 .head h1 { margin-top: 6px; }

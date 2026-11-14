@@ -150,6 +150,19 @@ New photos carry their types in their item file. For photos already in Keepsake,
 like an item file does, and the indexer adds the types to those items. Apple's types only cover photos still in iCloud;
 Selfies and Portraits need the original file, so photos archived before this feature only get them if they're processed again.
 
+## Places and trips
+
+Where a photo was taken comes from its GPS, looked up offline in `api/app/data/places.tsv.gz` (every place with
+1,000+ people, from GeoNames): the nearest town within 40 km, and its country (`indexing/placenames.py`). The
+indexer stores it on the item (`place`) and files the photo into two place collections, `in:<cc>` and
+`in:<cc>:<town>`, exactly like media types, so hiding, deleting and re-dating move them too. Their names are kept
+under `PLACENAMES#<household>`, which is what search matches place words against ("Pokhara 2023", "me in Japan").
+
+Trips (`services/trips.py`) are worked out by the `trips` job (daily, and after backfill) from the map index: home is
+the town with the most photos; a trip is a run of 6+ photos taken over 100 km from home, at most 3 days apart, ended
+by a photo back home. Saved as `TRIPS#<household>` rows; a trip's page shows every library photo from its first to its
+last day away, including ones without a location.
+
 ## DynamoDB layout (single table)
 
 | pk | sk | What |

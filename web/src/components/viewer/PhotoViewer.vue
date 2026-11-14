@@ -28,6 +28,7 @@ import { formatDuration, formatLongDate } from "@/lib/format.js";
 import { eraseItems, moveItems } from "@/lib/library.js";
 import { download, fileFor, sharePhoto } from "@/lib/share.js";
 import { session, toast, toastError } from "@/lib/session.js";
+import { useFocusTrap } from "@/composables/useFocusTrap.js";
 
 const props = defineProps({
   items: { type: Array, required: true },
@@ -57,6 +58,8 @@ const preload = usePreload(toRef(props, "items"), toRef(props, "index"));
 const wide = useMediaQuery("(min-width: 900px)");
 const info = useDetailsPanel(wide);
 const stage = ref(null);
+const dialog = ref(null);
+useFocusTrap(dialog, { initial: 'button[aria-label="Close"]' });
 const carousel = useCarousel({
   stage, index: toRef(props, "index"), count: computed(() => props.items.length),
   onGo: (i) => emit("go", i),
@@ -158,7 +161,7 @@ chrome.wake();
 </script>
 
 <template>
-  <div v-if="item" class="viewer" :class="{ 'with-info': info.open.value, 'chrome-off': !chrome.visible.value }" role="dialog"
+  <div v-if="item" ref="dialog" tabindex="-1" class="viewer" :class="{ 'with-info': info.open.value, 'chrome-off': !chrome.visible.value }" role="dialog"
     aria-modal="true" :aria-label="formatLongDate(item.taken_at)" @mousemove="chrome.wake">
     <div class="backdrop" :style="carousel.backdropStyle.value"></div>
 
@@ -201,6 +204,7 @@ chrome.wake();
 </template>
 
 <style scoped>
+.viewer:focus { outline: none; }
 .viewer { position: fixed; inset: 0; z-index: 45; color: #f2ede8; --panel: 360px; --sheet: 46dvh; overscroll-behavior: contain;
   animation: viewer-in 0.24s ease; }
 @keyframes viewer-in { from { opacity: 0; } }

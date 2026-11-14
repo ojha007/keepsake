@@ -5,6 +5,7 @@ export function searchSummary(parsed, count) {
   if (!parsed) return "";
   const parts = [];
   if (parsed.people?.length) parts.push(parsed.people.join(" + "));
+  if (parsed.place) parts.push(`in ${parsed.place}`);
   if (parsed.text) parts.push(`“${parsed.text}”`);
   if (parsed.year) parts.push(String(parsed.year));
   if (parsed.videos_only) parts.push("videos");

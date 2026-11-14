@@ -12,7 +12,7 @@ const text = ref(props.modelValue);
 const input = ref(null);
 const open = ref(false);
 const active = ref(-1);
-const sources = ref({ people: [], types: [], years: [], recent: recentSearches() });
+const sources = ref({ people: [], types: [], places: [], years: [], recent: recentSearches() });
 watch(() => props.modelValue, (v) => { text.value = v; });
 
 // what to suggest from: loaded once, the first time the box is used
@@ -21,11 +21,13 @@ async function load() {
   sources.value.recent = recentSearches();
   if (loaded) return;
   loaded = true;
-  const [people, types, months] = await Promise.allSettled([api.people(), api.collections(), api.timelineMonths()]);
+  const [people, types, months, places] = await Promise.allSettled([api.people(), api.collections(), api.timelineMonths(),
+    api.locations()]);
   sources.value = {
     ...sources.value,
     people: people.value?.people || [],
     types: types.value?.collections || [],
+    places: places.value?.places || [],
     years: [...new Set((months.value?.months || []).map(([m]) => m.slice(0, 4)))],
   };
 }
@@ -83,7 +85,7 @@ function onKey(e) {
         :class="{ active: i === active }" @pointerdown.prevent="search(s.value)" @pointerenter="active = i">
         <Icon :name="s.icon" :size="18" class="kind" />
         <span class="label">{{ s.label }}<span v-if="s.hint" class="hint"> · {{ s.hint }}</span></span>
-        <span class="what">{{ { recent: "Recent", person: "Person", type: "Media type", year: "Year" }[s.kind] }}</span>
+        <span class="what">{{ { recent: "Recent", person: "Person", place: "Place", type: "Media type", year: "Year" }[s.kind] }}</span>
       </li>
       <li v-if="!text.trim() && sources.recent.length" class="forget" role="presentation">
         <button type="button" @pointerdown.prevent="clearRecent">Clear recent searches</button>
@@ -94,6 +96,7 @@ function onKey(e) {
 
 <style scoped>
 .search { position: relative; z-index: 6; margin: 18px 0 10px; }
+@media (max-width: 640px) { .search { margin: 12px 0 8px; } input { padding-block: 11px; } }
 .search > svg { position: absolute; left: 15px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%); fill: var(--muted); }
 input { width: 100%; font-size: 16px; padding: 13px 46px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--surface); color: var(--text); -webkit-appearance: none; appearance: none; }

@@ -124,13 +124,20 @@ Change code or settings, then run `make deploy`. It rebuilds the web app and bot
   the same total cost. Lower it if you'd rather runs take longer than spend a few cents more on idle CPU while downloading.
 - **Scratch disk (`ephemeral_storage_gib`, default 60):** one batch at a time; anything above 20 GiB is billed per hour.
 - **The real saving:** after photos are archived and freed, downgrade the iCloud+ plan on each phone.
+- Deep Archive bills each original for at least 180 days, so erasing a photo sooner doesn't save that part.
 
 ## Background jobs
 
 Slow work (big batches, deleting an album's links, merging people, storage counts, backfill) goes through the
 `keepsake-tasks.fifo` queue to the worker Lambda, in order per family. A job that fails is retried, then parked in a
 dead-letter queue, and you get an alert email; see `./keepsake logs worker` (or `purge` for erasing).
-- Deep Archive bills each original for at least 180 days, so erasing a photo sooner doesn't save that part.
+
+Trips are worked out again every day, and after `./keepsake backfill`. To redo them straight away:
+
+```
+./keepsake aws lambda invoke --function-name keepsake-api --invocation-type Event \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"trips"}' /dev/null
+```
 
 ## Sharing albums with a link
 

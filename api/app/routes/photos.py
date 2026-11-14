@@ -48,12 +48,12 @@ def search(req: Request):
     hid = req.household
     accounts = set(guards.accounts(req))
     maker = CardMaker(req)
-    p = parse(q, list(maker.people.values()), req.email)
+    p = parse(q, list(maker.people.values()), req.email, place_vocabulary(hid))
     note = 'Tip: open People and tap "This is me" on your face so "me" works in searches.' if p.unknown_me else None
     parsed = {"people": [maker.people[x].get("name") or "unnamed" for x in p.person_ids], "text": p.text, "year": p.year,
-              "videos_only": p.videos_only, "collection": collections.NAMES.get(p.collection or "")}
+              "videos_only": p.videos_only, "collection": collections.NAMES.get(p.collection or ""), "place": p.place_name or None}
 
-    if not (p.person_ids or p.text or p.collection):
+    if not (p.person_ids or p.text or p.collection or p.place):
         if not (p.year or p.videos_only):
             return {"items": [], "next": None, "note": note, "parsed": parsed}
         lo, hi = (str(p.year), str(p.year + 1)) if p.year else ("0", "9999")
@@ -68,11 +68,18 @@ def search(req: Request):
         if (it and it.get("household") == hid and it["member"] in accounts and places.visible(it)
                 and (not p.year or it["taken_at"].startswith(str(p.year)))
                 and (not p.videos_only or it["type"] == "video")
-                and (not p.collection or p.collection in (it.get("collections") or []))):
+                and (not p.collection or p.collection in (it.get("collections") or []))
+                and (not p.place or p.place in (it.get("collections") or []))):
             out.append(maker.one(it))
             if len(out) >= SEARCH_LIMIT:
                 break
     return {"items": out, "next": None, "note": note, "parsed": parsed}
+
+
+def place_vocabulary(household: str) -> dict[str, tuple[str, str]]:
+    """{lower-case name: (place collection, name)} of every place the household has photos from."""
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"PLACENAMES#{household}"))
+    return {r["name"].lower(): (r["sk"], r["name"]) for r in rows if r.get("name")}
 
 
 def _candidates(hid: str, accounts: set[str], p) -> list[str]:
@@ -95,9 +102,9 @@ def _candidates(hid: str, accounts: set[str], p) -> list[str]:
         if p.videos_only:
             clauses.append({"type": {"$eq": "video"}})
         return [k for k, _ in store.query_vectors(store.embed_text(p.text), SCENE_TOP_K, store.household_filter(hid, *clauses))]
-    # a media type: "selfies 2023", "screenshots"
+    # a place or a media type: "Pokhara 2023", "selfies", "Japan videos"
     before = f"{p.year + 1}" if p.year else "9999"
-    return [r["item_id"] for r in collections.rows(hid, p.collection, accounts, before, SEARCH_LIMIT)
+    return [r["item_id"] for r in collections.rows(hid, p.place or p.collection, accounts, before, SEARCH_LIMIT)
             if not p.year or r["sk"] >= str(p.year)]
 
 

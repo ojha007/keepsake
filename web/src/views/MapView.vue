@@ -104,6 +104,7 @@ watch(account, (a) => { setAccountFilter(a); load(); });
 .map { height: min(60dvh, 560px); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); z-index: 0; }
 .small { font-size: 13px; margin: 8px 0 12px; }
 :deep(.photo-dot) { background: var(--accent); border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
-:deep(.photo-cluster) { background: color-mix(in srgb, var(--accent) 85%, transparent); border: 3px solid #fff; border-radius: 50%;
-  color: #fff; font-weight: 700; font-size: 13px; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
+:deep(.photo-cluster) { background: var(--accent); border: 3px solid #fff; border-radius: 50%;
+  color: var(--accent-text); font-weight: 700; font-size: 13px; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
+:deep(.leaflet-control-attribution a) { color: #005a80; } /* the attribution sits on the light map in either theme */
 </style>
