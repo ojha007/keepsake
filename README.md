@@ -38,6 +38,10 @@ More detail: [docs/architecture.md](docs/architecture.md).
 
 ## Quick start (about 30 minutes)
 
+**New to this?** [docs/install.md](docs/install.md) is the full step-by-step guide to running your own Keepsake:
+creating the AWS account, sign-in, configuring, deploying, connecting iCloud, updating and troubleshooting. The
+short version:
+
 You need:
 
 - **An AWS account.**
