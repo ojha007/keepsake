@@ -6,7 +6,9 @@ ARG TARGETARCH
 ARG ICLOUDPD_VERSION=1.32.3
 ARG RC_RELEASE=v1.75.2
 
+# upgrade: OS security fixes released since the base image was built (ECR's scan flagged glibc, krb5, libxml2, libtiff)
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip tini ffmpeg libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 

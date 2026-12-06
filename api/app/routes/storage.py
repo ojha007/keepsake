@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 import store
-from services import tasks
+from services import billing, tasks
 from web.http import Request
 from web.router import Access, router
 
@@ -40,7 +40,7 @@ def storage(req: Request):
         totals["freed_bytes"] += row["freed_bytes"]
     cost = totals["originals_bytes"] / GB * PRICE_ARCHIVE_GB + totals["previews_bytes"] / GB * PRICE_STANDARD_GB
     return {"accounts": out, "totals": totals, "monthly_storage_usd": round(cost, 2),
-            "prices": {"archive_gb": PRICE_ARCHIVE_GB, "standard_gb": PRICE_STANDARD_GB},
+            "prices": {"archive_gb": PRICE_ARCHIVE_GB, "standard_gb": PRICE_STANDARD_GB}, "bill": billing.latest(),
             "updated": min((r["updated"] for r in out if r["updated"]), default=None)}
 
 

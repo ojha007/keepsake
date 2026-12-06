@@ -101,3 +101,50 @@ def test_apple_refusals_become_messages(monkeypatch, tmp_path):
     Service.refuse = "login"
     with pytest.raises(icloud.AuthFailed, match="didn't accept that Apple ID or password"):
         c.connect(ask_code=lambda: "123456")
+
+
+def test_photos_open_with_retries_and_say_why_when_they_dont(monkeypatch):
+    from pyicloud import exceptions as x
+
+    class Api:
+        tries, refreshed, requires_2fa, requires_2sa = 0, 0, False, False
+        _photos = None
+
+        @property
+        def photos(self):
+            Api.tries += 1
+            if Api.tries < 3:
+                try:
+                    raise x.PyiCloudServiceNotActivatedException("iCloud Photo Library not finished indexing.")
+                except Exception as e:
+                    raise x.PyiCloudServiceUnavailable("Photos service not available") from e
+            return "PHOTOS"
+
+        def authenticate(self):
+            Api.refreshed += 1
+
+    c = icloud.ICloud("a", "b", "/tmp")
+    c.api = Api()
+    waits = []
+    assert c.open_photos(waits=(1, 2, 3), sleep=waits.append) == "PHOTOS"
+    assert (Api.tries, Api.refreshed, waits) == (3, 2, [1, 2])
+
+    Api.tries = -100  # never opens: the message explains Apple's real reason, not "service not available"
+    with pytest.raises(icloud.PhotosUnavailable, match="still preparing") as e:
+        c.open_photos(waits=(1,), sleep=lambda s: None)
+    assert "not finished indexing" in icloud.cause_chain(e.value.__cause__)
+
+
+def test_photos_open_once_for_every_download():
+    class Api:
+        opened = 0
+
+        @property
+        def photos(self):
+            Api.opened += 1
+            return type("Ph", (), {"albums": {}})()
+
+    c = icloud.ICloud("a", "b", "/tmp")
+    c.api = Api()
+    c.photos, c.photos, c.smart_tags()
+    assert Api.opened == 1

@@ -8,7 +8,8 @@ DynamoDB single-table layout (table = $TABLE):
   HH#<hid>       / MEMBER#<email>        who can sign in, and their role (owner | admin | member)
   USER#<email>   / HH#<hid>              reverse lookup: which household an email belongs to
   HH#<hid>       / ACCOUNT#<aid>         a linked iCloud account; gsi2 = ACCOUNTS / <hid>#<aid> (for the monthly run)
-  SESSION#<sid>  / META                  signed-in browser session (expires via TTL)
+  SESSION#h:<sha256 of cookie> / META    signed-in browser session (expires via TTL); only the hash is stored
+  USERSESS#<email> / SESSION#h:...       a person's sessions, for "Sign out everywhere"
   AUTH#<state>   / META                  in-flight sign-in (expires via TTL)
   ITEM#<id>      / META                  one photo/video; gsi1 = TL#<hid>#<aid> / <taken_at>#<id> (timeline)
   PERSON#<pid>   / META                  a face cluster ("person"); gsi2 = PEOPLE#<hid> / <pid>

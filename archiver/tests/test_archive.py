@@ -41,10 +41,17 @@ def make_asset(aid, name, created, kind="photo", size=1000, adjusted=0, live=0):
 
 
 class FakeCloud:
-    def __init__(self, assets, fail=(), auth=None, stale=()):
+    def __init__(self, assets, fail=(), auth=None, stale=(), photos_error=None):
         self.library = {a.id: a for a in assets}
         self.fail, self.auth, self.stale, self.refreshed = set(fail), auth, set(stale), []
         self.downloads, self.deleted = [], []
+        self.photos_error = photos_error
+
+    @property
+    def photos(self):
+        if self.photos_error:
+            raise self.photos_error
+        return object()
 
     def connect(self, ask_code=None):
         if self.auth:
@@ -512,3 +519,15 @@ def test_downloaded_files_carry_the_date_they_were_taken(aws, monkeypatch):
     cfg = config(aws)
     assert archive.archive(cfg, FakeState(), archive.Store(cfg), lambda *a: FakeCloud([old]), ledger) == 0
     assert dates and all(abs(d - old.created.timestamp()) < 1 for d in dates)
+
+
+def test_photos_that_wont_open_fail_safely_with_apples_reason(aws, monkeypatch):
+    err = icloud.PhotosUnavailable("Apple is still preparing this iCloud Photos library")
+    code, st, _ = run(aws, FakeCloud([make_asset("A1", "IMG_1.HEIC", days_ago(400))], photos_error=err), monkeypatch)
+    assert code == 3 and st.runs[-1]["state"] == "failed"
+    assert "still preparing" in st.runs[-1]["message"]
+
+
+def test_photos_wanting_a_new_sign_in_means_reconnect(aws, monkeypatch):
+    code, st, _ = run(aws, FakeCloud([make_asset("A1", "IMG_1.HEIC", days_ago(400))], photos_error=icloud.AuthNeeded("again")), monkeypatch)
+    assert code == 2 and st.fields.get("status") == "needs_reconnect"

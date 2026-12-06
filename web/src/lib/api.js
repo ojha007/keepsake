@@ -33,6 +33,20 @@ async function request(path, { method = "GET", body } = {}) {
   return data;
 }
 
+// A search can land on a server that's still starting up (API Gateway answers 502-504 after 30 s). Try again a
+// couple of times before showing an error: the next try almost always finds it ready.
+const RETRY_STATUS = new Set([502, 503, 504]);
+async function retrying(path, tries = 3) {
+  for (let i = 1; ; i++) {
+    try {
+      return await request(path);
+    } catch (e) {
+      if (i >= tries || !RETRY_STATUS.has(e.status)) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * i));
+    }
+  }
+}
+
 const qs = (params) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, v);
@@ -48,7 +62,7 @@ export const api = {
 
   timeline: ({ account, before, after } = {}) => request(`/api/timeline${qs({ account, before, after })}`),
   timelineMonths: (account, covers = false) => request(`/api/timeline/months${qs({ account, covers: covers ? 1 : undefined })}`),
-  search: ({ q, account }) => request(`/api/search${qs({ q, account })}`),
+  search: ({ q, account }) => retrying(`/api/search${qs({ q, account })}`),
   item: (id) => request(`/api/items/${id}`),
   restore: (id) => request(`/api/items/${id}/restore`, { method: "POST" }),
 

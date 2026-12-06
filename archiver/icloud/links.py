@@ -11,8 +11,9 @@ log = logging.getLogger("keepsake.icloud")
 LOOKUP_MAX = 100  # records per CloudKit lookup
 
 
-def refresh_links(api, assets: list[Asset]) -> None:
-    client = getattr(api.photos, "private_client", None)
+def refresh_links(photos, assets: list[Asset]) -> None:
+    """photos: the opened iCloud Photos service."""
+    client = getattr(photos, "private_client", None)
     if client is None:
         return
     for zone, group in _by_zone(assets).items():

@@ -55,6 +55,12 @@ const runText = computed(() => {
   const when = timeAgo(r.finished || r.updated);
   return r.state === "ok" ? `Last archive ${when}: ${r.message || "done"}` : `Last archive failed ${when}: ${r.message || ""}`;
 });
+// After a failure that usually passes by itself (Apple not answering), Keepsake tries again within a day, up to 3 times
+const retryText = computed(() => {
+  if (!props.account.will_retry || running.value) return "";
+  const n = (props.account.auto_retries || 0) + 1;
+  return `Keepsake will try again by itself within a day (try ${n} of 3), or tap Archive now.`;
+});
 
 async function update(changes, message) {
   busy.value = true;
@@ -132,6 +138,7 @@ async function remove() {
 
     <p v-if="account.status !== 'linked' && account.message" class="note">{{ account.message }}</p>
     <p class="small run" :class="{ failed: run?.state === 'failed' }">{{ runText }}</p>
+    <p v-if="retryText" class="small retry">{{ retryText }}</p>
     <div v-if="progress" class="progress" role="progressbar" :aria-label="`Archiving ${account.name}`" :aria-valuenow="progress.done" aria-valuemin="0" :aria-valuemax="progress.total">
       <div class="bar"><span :style="{ width: progress.pct + '%' }"></span></div>
       <span class="small muted">{{ progress.done.toLocaleString() }} of {{ progress.total.toLocaleString() }} files · {{ progress.pct }}%</span>
@@ -193,6 +200,7 @@ h3 { margin: 0; font-size: 16px; }
 .note { font-size: 13px; background: var(--surface-2); padding: 8px 10px; border-radius: 10px; margin: 10px 0 0; }
 .run { margin-top: 10px; color: var(--muted); }
 .run.failed { color: var(--danger); }
+.retry { margin-top: 4px; color: var(--muted); }
 .progress { display: grid; gap: 4px; margin-top: 8px; }
 .progress .bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
 .progress .bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.6s ease; }

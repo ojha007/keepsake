@@ -21,6 +21,7 @@ Keepsake is serverless. Nothing runs between archive runs except Lambdas that wa
 | Secrets | SSM Parameter Store (SecureString) | | iCloud password per account; the WorkOS key |
 | Indexing queue | SQS + dead-letter queue | `infra/search.tf` | Failed items retry 5×, then park in the DLQ |
 | Indexer | Lambda | `api/app/indexer.py` | Stores vectors, groups faces into people, writes DynamoDB |
+| Search model | Lambda (`keepsake-search`), pinged every 5 minutes | `api/app/embedder.py`, `store/embeddings.py` | Turns search words into a vector (jina-clip-v1 text side, int8). Its role can only write logs |
 | Vector search | S3 Vectors: `photos` (768-d), `faces` (512-d) | | Scene search and face matching; every vector carries its household |
 | Database | DynamoDB (single table, PITR, TTL) | `api/app/store.py` | Households, members, accounts, sessions, items, people |
 | Alerts | SNS email, EventBridge rule, CloudWatch alarms | `infra/alerts.tf` | Failed runs, stuck indexing, Lambda errors |
@@ -45,7 +46,10 @@ Archiver: state.wait_code() ──► pyicloud validate_2fa_code + trust_session
    ──► session cookies → S3, status=linked ──► web app shows "Connected"
 ```
 
-Archive runs update `last_run` (state, message, files, exit code) on the account record, which the Settings page shows. When a run finds the Apple session expired (exit code 2), it sets the account to `needs_reconnect`, and the Photos page shows a banner.
+Archive runs update `last_run` (state, message, files, exit code) on the account record, which the Settings page shows.
+Runs that fail for a reason that usually passes by itself (exit 3: iCloud not answering; exit 5: some downloads failed) are
+started again by the daily job, at least 6 hours later and at most 3 times (`jobs.retry_failed`). A run someone stopped
+(143) or one that needs Reconnect (2) is left alone. The account card says when a retry is coming. When a run finds the Apple session expired (exit code 2), it sets the account to `needs_reconnect`, and the Photos page shows a banner.
 
 ## An archive run, step by step
 
@@ -88,10 +92,20 @@ Videos and Live Photos get an H.264 MP4 preview (`videos/<path>.mp4`: up to 1280
 - **Videos:** the word "videos".
 - **Scene text:** everything left over, here *"in the park"*.
 
-The scene text becomes a vector with the same model. Then:
+The scene text becomes a vector with the same model (`store/embeddings.py`). The text model runs in its own small Lambda,
+`keepsake-search`. A schedule pings it every 5 minutes so it stays loaded, and it's quantized to int8 when the image is
+built: 140 MB instead of 550, and it ranks photos almost exactly like the full model (cosine 0.98–0.99 between the two).
+Before this, the model loaded inside the web API on the first search after a quiet spell, which took 45–120 s. API Gateway
+gives up after 30 s, so those searches came back empty. Each search's vector is also cached in DynamoDB for 180 days,
+under a hash of the household and the words, so a repeated search needs no model at all.
+
+Then:
 
 - **People named:** the results are the photos where *all* of them appear, ranked by how well they match the scene text.
 - **No people:** an S3 Vectors query, always filtered to the household, returns the top 100.
+- **Only real matches:** photos must be at least `MATCH_FLOOR` (0.12 cosine) alike to the words. This was measured on a real
+  library: "at beach" among 1,038 photos of two people gives 50; made-up words give none. When nothing reaches it, the 12
+  closest are shown with a note saying there were no clear matches.
 
 ## API code layout
 
@@ -171,7 +185,8 @@ last day away, including ones without a location.
 | `HH#<hh>` | `MEMBER#<email>` | who can sign in, role (owner/admin/member), status |
 | `USER#<email>` | `HH#<hh>` | which household an email belongs to |
 | `HH#<hh>` | `ACCOUNT#<id>` | iCloud account: Apple ID, status, last_run, keep_days, delete_from_icloud; `gsi2` = `ACCOUNTS` / `<hh>#<id>` |
-| `SESSION#<random>` | `META` | browser session (TTL) |
+| `SESSION#h:<sha256>` | `META` | browser session (TTL); keyed by a hash of the cookie, never the cookie itself |
+| `USERSESS#<email>` | `SESSION#h:<sha256>` | that person's sessions, for **Sign out everywhere** (TTL) |
 | `AUTH#<state>` | `META` | in-flight sign-in (TTL) |
 | `ITEM#<id>` | `META` | a photo/video; `gsi1` = `<place>#<hh>#<account>` / `<taken_at>#<id>`, where place is `TL` (the timeline), `HIDDEN`, `TRASH` (Recently Deleted, with `trashed_at`) or `ERASED` (a small marker left by `purge.py` so the photo is never re-added) |
 | `PERSON#<pid>` | `META` | a person (face group); `gsi2` = `PEOPLE#<hh>` / `<pid>` |
@@ -188,6 +203,9 @@ last day away, including ones without a location.
 | `COLLS#<hh>` | `<account>#<type>` | photos of that media type (`count`); kept by the indexer, recounted by `backfill` |
 | `SHARE#<token>` | `META` | an album share link: household, album, expires (TTL); looked up without sign-in |
 | `HH#<hh>` | `SHARE#<album>#<token>` | the same link, for listing and turning off; `views` counts opens |
+| `QVEC#<sha256>` | `META` | a cached search vector (float32 bytes), keyed by a hash of household + words (TTL 180 days) |
+| `RESTORES#<hh>` | `<YYYY-MM-DD>` | bytes of originals asked back today, for the daily limit (TTL) |
+| `BILL` | `<YYYY-MM>` | last month's AWS bill by service, fetched once a month from Cost Explorer (not in hosted mode) |
 
 Account rows also carry `storage` (originals, previews and video sizes, counted daily by the `daily` job) and `delete_enabled_at`, used for **Storage & savings**.
 

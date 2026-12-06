@@ -29,6 +29,12 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
 WARN_DAYS = int(os.environ.get("SESSION_WARN_DAYS", "7"))
 SPOT = os.environ.get("ARCHIVER_SPOT", "false") == "true"
 SPOT_TRIES = 3
+# Runs that failed for reasons that usually pass by themselves (iCloud not answering, a few downloads failing) are
+# started again by the daily job, at most RETRY_TRIES times, at least RETRY_AFTER seconds after they ended, so a bad
+# day at Apple doesn't mean waiting a month. A run someone stopped (143) or one needing Reconnect (2) isn't retried.
+RETRYABLE = {3, 5}
+RETRY_TRIES = 3
+RETRY_AFTER = 6 * 3600
 
 
 def start(account: dict, mode: str, spot: bool | None = None) -> str:
@@ -69,7 +75,7 @@ def dispatch(_event=None, _context=None) -> dict:
             continue
         try:
             arn = start(acc, "archive")
-            store.update_account(acc["household"], acc["id"], spot_interruptions=0,
+            store.update_account(acc["household"], acc["id"], spot_interruptions=0, auto_retries=0,
                                  last_run={"state": "starting", "started": store.now(), "task": arn})
             started.append(f"{acc['household']}/{acc['id']}")
         except Exception as e:  # noqa: BLE001 - one bad account must not stop the others
@@ -94,6 +100,36 @@ def resume_interrupted(job: dict) -> dict:
         print(json.dumps({"level": "info", "msg": "resumed after Spot interruption", "account": acc["id"], "spot": spot}))
         return {"resumed": acc["id"], "spot": spot}
     return {"resumed": None}
+
+
+def will_retry(acc: dict) -> bool:
+    """Whether the daily job will start this account's failed run again by itself (shown on the account card)."""
+    run = acc.get("last_run") or {}
+    return (acc.get("status") == "linked" and not acc.get("paused") and run.get("state") == "failed"
+            and int(run.get("exit_code") or 0) in RETRYABLE and int(acc.get("auto_retries") or 0) < RETRY_TRIES)
+
+
+def retry_failed(_event=None, _context=None) -> dict:
+    """Daily: start again the archive runs that failed for a passing reason (see RETRYABLE)."""
+    now, retried = store.now(), []
+    for acc in store.all_accounts():
+        run = acc.get("last_run") or {}
+        n = int(acc.get("auto_retries") or 0)
+        if run.get("state") == "ok":
+            if n:
+                store.update_account(acc["household"], acc["id"], auto_retries=0)
+            continue
+        if not will_retry(acc) or now - int(run.get("finished") or now) < RETRY_AFTER:
+            continue
+        try:
+            arn = start(acc, "archive")
+            store.update_account(acc["household"], acc["id"], auto_retries=n + 1,
+                                 last_run={"state": "starting", "started": now, "task": arn, "retry": n + 1})
+            retried.append(f"{acc['household']}/{acc['id']}")
+        except Exception as e:  # noqa: BLE001 - one bad account must not stop the others
+            print(json.dumps({"level": "error", "msg": "retry failed to start", "account": acc["id"], "error": str(e)}))
+    print(json.dumps({"level": "info", "msg": "retry failed runs", "retried": retried}))
+    return {"retried": retried}
 
 
 def check_sessions(_event=None, _context=None) -> dict:

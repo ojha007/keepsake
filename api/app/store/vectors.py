@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import store
@@ -17,14 +18,22 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def get_vectors(keys: list[str]) -> dict[str, list[float]]:
-    out = {}
-    for group in chunks(keys, 100):
-        r = store.client("s3vectors").get_vectors(
-            vectorBucketName=VECTOR_BUCKET, indexName=VECTOR_INDEX, keys=group, returnData=True, returnMetadata=False
-        )
-        for v in r.get("vectors", []):
-            out[v["key"]] = v["data"]["float32"]
-    return out
+    """Up to 100 keys per request, several requests at once (a search over 1,000 photos of two people made 11 in a
+    row, about 4 s)."""
+    client = store.client("s3vectors")
+
+    def fetch(group: list[str]) -> list[dict]:
+        r = client.get_vectors(vectorBucketName=VECTOR_BUCKET, indexName=VECTOR_INDEX, keys=group,
+                               returnData=True, returnMetadata=False)
+        return r.get("vectors", [])
+
+    groups = list(chunks(keys, 100))
+    if len(groups) <= 1:
+        results = [fetch(g) for g in groups]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(groups))) as pool:
+            results = list(pool.map(fetch, groups))
+    return {v["key"]: v["data"]["float32"] for vs in results for v in vs}
 
 
 def query_vectors(vec: list[float], top_k: int, flt: dict | None, index: str = VECTOR_INDEX) -> list[tuple[str, float]]:

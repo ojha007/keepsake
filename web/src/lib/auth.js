@@ -8,11 +8,12 @@ export function signIn(next = "/", screen = "sign-in") {
   window.location.assign(`${config.apiUrl}/api/auth/login?${params}`);
 }
 
-/** End the Keepsake session, then the WorkOS session. */
-export async function signOut() {
+/** End the Keepsake session (or, with everywhere, every one of this person's sessions), then the WorkOS session. */
+export async function signOut(everywhere = false) {
   let url = "/signin";
   try {
-    const res = await fetch(`${config.apiUrl}/api/auth/logout`, { method: "POST", headers: { "X-Keepsake": "1" } });
+    const path = everywhere ? "/api/auth/logout-all" : "/api/auth/logout";
+    const res = await fetch(`${config.apiUrl}${path}`, { method: "POST", headers: { "X-Keepsake": "1" } });
     url = (await res.json()).logout_url || url;
   } catch {
     // signed out locally either way

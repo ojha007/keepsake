@@ -4,6 +4,7 @@ DynamoDB, S3 and SSM run in moto; S3 Vectors, ECS, Lambda, WorkOS and the text m
 
     pip install boto3 'moto[dynamodb,s3,ssm]' pytest && pytest api/tests
 """
+import io
 import json
 import os
 import sys
@@ -36,7 +37,7 @@ VOCAB = ["park", "beach", "snow", "birthday"]
 FACE = {name: [1.0 if j == i else 0.0 for j in range(8)] for i, name in enumerate(["amir", "son", "partner", "stranger"])}
 
 
-def vec_for(text):
+def vec_for(text, household=""):
     return [1.0 if w in text else 0.0 for w in VOCAB] + [0.01]
 
 
@@ -961,6 +962,33 @@ def test_archive_runs_use_spot_and_resume_when_interrupted(env, monkeypatch):
     assert len(ecs.calls) == n_calls
 
 
+def test_runs_that_failed_for_a_passing_reason_are_retried_daily(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    ecs = env["ecs"]
+    store.update_account("home", "amir", status="linked")
+    long_ago = store.now() - 7 * 3600
+    failed = lambda code, ago=long_ago: store.update_account(  # noqa: E731
+        "home", "amir", last_run={"state": "failed", "exit_code": code, "finished": ago})
+
+    failed(2)  # needs Reconnect: retrying won't help
+    assert jobs.retry_failed() == {"retried": []}
+    failed(143)  # someone stopped it
+    assert jobs.retry_failed() == {"retried": []}
+    failed(3, store.now() - 60)  # just failed: give Apple a few hours
+    assert jobs.retry_failed() == {"retried": []}
+    for n in (1, 2, 3):
+        failed(3)
+        calls = len(ecs.calls)
+        assert jobs.retry_failed() == {"retried": ["home/amir"]} and len(ecs.calls) == calls + 1
+        assert store.get_account("home", "amir")["auto_retries"] == n
+    failed(3)
+    assert jobs.retry_failed() == {"retried": []}  # three tries, then it waits for next month (or Archive now)
+    store.update_account("home", "amir", last_run={"state": "ok", "exit_code": 0, "finished": long_ago})
+    jobs.retry_failed()
+    assert store.get_account("home", "amir")["auto_retries"] == 0  # a good run starts the count again
+
+
 def test_month_covers_for_years_and_months(env):
     _, sid = sign_in(env, "owner@x.com")
     call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
@@ -1066,3 +1094,119 @@ def test_places_search_and_trips(env):
     assert japan[0] not in ids("Japan")
     call("POST", "/api/items/hide", body={"item_ids": [japan[0]], "hidden": False}, sid=sid)
     assert japan[0] in ids("Japan")
+
+
+def test_search_shows_real_matches_or_says_there_are_none(env):
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    beach = add_item(301, "home", "amir", "2020-01-02T10:00:00Z", "beach")
+    add_item(302, "home", "amir", "2020-01-03T10:00:00Z", "snow")
+    r = call("GET", "/api/search", {"q": "beach"}, sid=sid)[1]
+    assert [i["id"] for i in r["items"]] == [beach] and not r["note"]  # the snow photo isn't a match
+    r = call("GET", "/api/search", {"q": "zebra"}, sid=sid)[1]  # nothing like it: the closest, and a note saying so
+    assert r["items"] and "No clear matches" in r["note"]
+
+
+def test_search_words_are_cached_and_the_model_runs_in_its_own_lambda(env, monkeypatch):
+    import struct
+
+    from store import embeddings
+
+    monkeypatch.setattr(store, "embed_text", embeddings.embed_text)
+    calls = []
+
+    class FakeLambda:
+        def invoke(self, FunctionName, Payload):
+            calls.append((FunctionName, json.loads(Payload)))
+            return {"Payload": io.BytesIO(json.dumps({"vector": [0.6, 0.8]}).encode())}
+
+    monkeypatch.setattr(embeddings, "_lambda_client", FakeLambda)
+    monkeypatch.setattr(embeddings, "EMBED_FUNCTION", "keepsake-search")
+    assert embeddings.embed_text("at  the beach", "home") == pytest.approx([0.6, 0.8])
+    assert embeddings.embed_text("At the beach ", "home") == pytest.approx([0.6, 0.8])  # cached: no second call
+    assert calls == [("keepsake-search", {"text": "at the beach"})]
+    rows = [r for r in store.table().scan()["Items"] if r["pk"].startswith("QVEC#")]
+    assert len(rows) == 1 and set(rows[0]) == {"pk", "sk", "v", "ttl"} and "beach" not in rows[0]["pk"]  # never the words
+    assert struct.unpack("<2f", bytes(rows[0]["v"].value)) == pytest.approx((0.6, 0.8))
+    embeddings.embed_text("at the beach", "another-family")  # each household has its own cache
+    assert len(calls) == 2
+
+
+def test_the_search_lambda_warms_up_and_embeds(monkeypatch):
+    import embedder
+    from store import embeddings
+
+    monkeypatch.setattr(embeddings, "load", lambda: "model")
+    monkeypatch.setattr(embeddings, "embed_local", lambda t: [1.0, 0.0])
+    assert embedder.handler({"warm": True}) == {"warm": True}
+    assert embedder.handler({"text": "beach"}) == {"vector": [1.0, 0.0]}
+    assert embedder.handler({"text": " "}) == {"error": "no text"}
+
+
+def test_sessions_are_stored_hashed(env):
+    _, sid = sign_in(env, "owner@x.com")
+    keys = [r["pk"] for r in store.table().scan()["Items"] if r["pk"].startswith("SESSION#")]
+    assert keys and all(sid not in k for k in keys)  # the table never holds the cookie itself
+    assert call("GET", "/api/me", sid=sid)[0] == 200
+    # a row keyed by the raw cookie value (how sessions were kept before) is no longer accepted
+    store.table().put_item(Item={"pk": "SESSION#old-raw-sid", "sk": "META", "email": "owner@x.com", "household": "home",
+                                 "ttl": store.now() + 3600})
+    assert call("GET", "/api/me", sid="old-raw-sid")[0] == 401
+
+
+def test_sign_out_everywhere(env):
+    _, phone = sign_in(env, "owner@x.com")
+    _, laptop = sign_in(env, "owner@x.com")
+    assert call("POST", "/api/auth/logout-all", sid=phone, csrf=False)[0] == 403  # needs the CSRF header
+    status, body, _ = call("POST", "/api/auth/logout-all", sid=phone)
+    assert status == 200 and body["ended"] == 2
+    assert call("GET", "/api/me", sid=phone)[0] == 401 and call("GET", "/api/me", sid=laptop)[0] == 401
+
+
+def test_removing_someone_ends_their_sessions_at_once(env):
+    _, owner = sign_in(env, "owner@x.com")
+    call("POST", "/api/members", body={"email": "kid@x.com", "role": "member"}, sid=owner)
+    _, kid = sign_in(env, "kid@x.com")
+    assert call("GET", "/api/me", sid=kid)[0] == 200
+    call("DELETE", "/api/members/kid@x.com", sid=owner)
+    assert not [r for r in store.table().scan()["Items"] if r["pk"] == "USERSESS#kid@x.com"]
+    assert call("GET", "/api/me", sid=kid)[0] == 401
+
+
+def test_getting_originals_back_has_a_daily_allowance(env, monkeypatch):
+    from services import originals
+
+    _, sid = sign_in(env, "owner@x.com")
+    call("POST", "/api/accounts", body={"name": "Amir", "apple_id": "a@icloud.com", "password": "x"}, sid=sid)
+    a = add_item(401, "home", "amir", "2020-01-02T10:00:00Z", "beach")
+    b = add_item(402, "home", "amir", "2020-01-03T10:00:00Z", "snow")
+    monkeypatch.setattr(originals, "RESTORE_GB_PER_DAY", 6e-9)  # 6 bytes a day; each test original is 4
+    assert call("POST", f"/api/items/{a}/restore", sid=sid)[0] == 200
+    status, body, _ = call("POST", "/api/items/restore", body={"item_ids": [b]}, sid=sid)
+    assert status == 429 and "in one day" in body["error"]
+
+
+def test_last_months_aws_bill_is_fetched_once_a_month(env):
+    import datetime as dt
+
+    from services import billing
+
+    class FakeCE:
+        calls = []
+
+        def get_cost_and_usage(self, **kw):
+            self.calls.append(kw["TimePeriod"])
+            groups = [("Amazon Elastic Container Service", "6.14"), ("Amazon Simple Storage Service", "4.78"),
+                      ("Tax", "1.19"), ("Amazon API Gateway", "0.004")]
+            return {"ResultsByTime": [{"Groups": [{"Keys": [k], "Metrics": {"UnblendedCost": {"Amount": v, "Unit": "USD"}}}
+                                                  for k, v in groups]}]}
+
+    ce = FakeCE()
+    assert billing.update(dt.date(2026, 12, 2), ce) == {"month": "2026-11", "fetched": False}  # not final yet
+    assert billing.update(dt.date(2026, 12, 3), ce) == {"month": "2026-11", "fetched": True}
+    assert billing.update(dt.date(2026, 12, 4), ce)["fetched"] is False and len(ce.calls) == 1  # once a month
+    assert ce.calls == [{"Start": "2026-11-01", "End": "2026-12-01"}]
+    _, sid = sign_in(env, "owner@x.com")
+    bill = call("GET", "/api/storage", sid=sid)[1]["bill"]
+    assert bill["month"] == "2026-11" and bill["total"] == 12.11
+    assert [line["service"] for line in bill["lines"]] == ["Archive runs (Fargate)", "Storage (S3)", "Tax"]

@@ -22,7 +22,8 @@ def summary(a: dict, full: bool) -> dict:
         out.update({"apple_id": a["apple_id"], "keep_days": a.get("keep_days"), "paused": a.get("paused", False),
                     "delete_from_icloud": a.get("delete_from_icloud", False), "last_run": a.get("last_run"),
                     "show_recent": a.get("show_recent", True), "recent_synced": a.get("recent_synced"),
-                    "created": a.get("created")})
+                    "created": a.get("created"), "will_retry": jobs.will_retry(a),
+                    "auto_retries": int(a.get("auto_retries") or 0)})
     return out
 
 

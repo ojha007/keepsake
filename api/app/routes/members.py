@@ -68,5 +68,6 @@ def member_update(req: Request, email: str):
 def member_remove(req: Request, email: str):
     email = email.lower()
     _changeable(req, email)
-    store.delete_member(req.household, email)  # their sessions stop working on the next request
+    store.delete_member(req.household, email)  # their sessions stop working on the next request...
+    auth.end_all_sessions(email)               # ...and are removed now
     return {"ok": True}

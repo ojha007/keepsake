@@ -91,7 +91,28 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["logs:GetLogEvents"]
         Resource = "${aws_cloudwatch_log_group.this.arn}:log-stream:run/archiver/*"
       },
+      # last month's AWS bill for Storage & savings (once a month; each request costs US$0.01)
+      { Effect = "Allow", Action = ["ce:GetCostAndUsage"], Resource = "*" },
+      # turn search words into a vector (the search model's own Lambda)
+      { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = aws_lambda_function.search.arn },
     ])
+  })
+}
+
+# The search model's Lambda can only write its own logs: it never touches photos, people or passwords.
+resource "aws_iam_role" "search" {
+  name               = "${var.project}-search"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy" "search" {
+  name = "search"
+  role = aws_iam_role.search.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.lambda["search"].arn}:*" },
+    ]
   })
 }
 
@@ -130,7 +151,7 @@ locals {
 }
 
 resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = toset(["indexer", "api", "purge", "worker"])
+  for_each          = toset(["indexer", "api", "purge", "worker", "search"])
   name              = "/aws/lambda/${var.project}-${each.key}"
   retention_in_days = 30
 }
@@ -169,14 +190,54 @@ resource "aws_lambda_function" "api" {
   image_uri     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
   architectures = ["arm64"]
   timeout       = 300  # web requests are still cut off at 30 s by API Gateway; background jobs get longer
-  memory_size   = 3008 # loads the text model on the first search after a cold start
+  memory_size   = 1024 # the search model lives in its own Lambda now (it peaked at ~400 MB without it)
   image_config {
     command = ["api.handler"]
   }
   environment {
-    variables = local.api_env
+    variables = merge(local.api_env, { EMBED_FUNCTION = aws_lambda_function.search.function_name })
   }
   depends_on = [aws_cloudwatch_log_group.lambda]
+}
+
+# ---------- Search model: words -> vector (api/app/embedder.py) ----------
+# Its own Lambda so the web API stays small, kept warm by a schedule so the first search after a quiet spell
+# answers in about a second instead of timing out while the model loads. Pings cost well under US$0.01 a month.
+resource "aws_lambda_function" "search" {
+  function_name = "${var.project}-search"
+  role          = aws_iam_role.search.arn
+  package_type  = "Image"
+  image_uri     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
+  architectures = ["arm64"]
+  timeout       = 60
+  memory_size   = 2048 # more memory is more CPU: loads and runs the model faster
+  image_config {
+    command = ["embedder.handler"]
+  }
+  environment {
+    variables = { EMBED_MODEL = local.embed_model }
+  }
+  depends_on = [aws_cloudwatch_log_group.lambda]
+}
+
+resource "aws_cloudwatch_event_rule" "search_warm" {
+  name                = "${var.project}-search-warm"
+  description         = "Keep the search model loaded"
+  schedule_expression = "rate(5 minutes)"
+}
+
+resource "aws_cloudwatch_event_target" "search_warm" {
+  rule  = aws_cloudwatch_event_rule.search_warm.name
+  arn   = aws_lambda_function.search.arn
+  input = jsonencode({ warm = true })
+}
+
+resource "aws_lambda_permission" "search_warm" {
+  statement_id  = "warm"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.search.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.search_warm.arn
 }
 
 # ---------- Erasing Recently Deleted for good ----------

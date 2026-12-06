@@ -11,6 +11,10 @@ import { signOut } from "@/lib/auth.js";
 import { refreshSession, session, toast, toastError } from "@/lib/session.js";
 import { timeAgo } from "@/lib/time.js";
 
+function signOutEverywhere() {
+  if (window.confirm("Sign out of Keepsake on every phone and computer, including this one?")) signOut(true);
+}
+
 const accounts = ref([]);
 const members = ref([]);
 const linking = ref(null); // null | {} (new) | account (reconnect)
@@ -109,7 +113,11 @@ const roleLabel = { owner: "Owner", admin: "Admin", member: "Member" };
     <section class="card">
       <h2>Your account</h2>
       <p class="muted">Signed in as <b>{{ session.email || "…" }}</b> · {{ roleLabel[session.role] || "" }} of {{ session.household.name }}</p>
-      <button class="btn" @click="signOut">Sign out</button>
+      <div class="row-actions">
+        <button class="btn" @click="signOut()">Sign out</button>
+        <button class="btn ghost" @click="signOutEverywhere">Sign out everywhere</button>
+      </div>
+      <p class="muted small">Lost a phone, or signed in on someone else's computer? “Sign out everywhere” ends every session, this one too.</p>
     </section>
 
     <InstallCard />
@@ -201,4 +209,5 @@ h2 { font-size: 17px; margin: 0 0 4px; }
 .detail { margin-left: 6px; }
 .head .btn { white-space: nowrap; flex: none; }
 .plain { padding-left: 18px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
 </style>

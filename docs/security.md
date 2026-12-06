@@ -1,12 +1,12 @@
 # Security
 
-What protects your photos, and what's still up to you. Reviewed November 2026.
+What protects your photos, and what's still up to you. Reviewed December 2026.
 
 ## Who can see what
 
 | Who | Can see | How it's enforced |
 |---|---|---|
-| Family members you invited | The household's photos, albums, people, map | WorkOS sign-in, then a session cookie (`__Host-keepsake`: HttpOnly, Secure, SameSite=Lax, 30 days). Every API call loads the membership again, so removing someone takes effect on their next request. |
+| Family members you invited | The household's photos, albums, people, map | WorkOS sign-in, then a session cookie (`__Host-keepsake`: HttpOnly, Secure, SameSite=Lax, 30 days). The database only keeps a hash of it. Every API call loads the membership again, and removing someone ends their sessions at once. **Settings → Sign out everywhere** ends all of your own. |
 | Admins | Also iCloud accounts, activity logs, storage, members | Checked per route on the server |
 | Anyone with a share link | That one album's photos and dates, until the link expires or is turned off | 192-bit random links; no names, places, cameras or other photos; `noindex` |
 | Other households (if you ever share one installation) | Nothing of yours | Every query is limited to the signed-in household; the indexer refuses files filed under the wrong household |
@@ -35,9 +35,17 @@ What protects your photos, and what's still up to you. Reviewed November 2026.
 - **Every API route goes through the same middleware:** sign-in check (a valid session for a current family member), admin check, and CSRF check, in one place (`api/app/web/middleware.py`). Each route must declare who may call it; only signing in/out and shared-album links are public, and tests check every registered route is refused without a session.
 - **Cross-site requests:** every change needs a custom request header, which another site can't send.
 - **Sign-in:** after signing in you're only sent back to a path on this site. Links such as `//evil.com` or `/\evil.com` are refused.
-- **Abuse:** API Gateway limits the API to 20 requests a second (bursts of 50), and an AWS budget alert watches spending.
+- **Abuse:** API Gateway limits the API to 20 requests a second (bursts of 50), and an AWS budget alert watches spending. Getting originals back from deep storage (which costs money) is limited to 50 GB per family per day (`RESTORE_GB_PER_DAY`).
 - **No raw HTML:** the web app never renders HTML from data, so album names and log lines can't inject scripts.
 - **Downloads:** names in download headers are cleaned of quotes and line breaks.
+
+## Fixed in the December 2026 review
+
+1. **Session cookies are stored hashed.** The table held each session's cookie value as its key, so a copy of the table (a backup or an export) could be used to sign in as anyone. It now holds a SHA-256 of it. Sessions from before the update aren't accepted, so everyone signs in once more after deploying, and any copy of the old values is useless.
+2. **Sign out everywhere** (Settings → Your account), for a lost phone or a shared computer. Removing a family member now ends their sessions straight away, not just on their next request.
+3. **Daily limit on getting originals back** (50 GB per family): a stolen session, or a stuck script, can't run up a bill restoring the whole archive.
+4. **OS security updates in both images.** ECR's scan on push found 1 critical and 23 high findings in the archiver image's Debian packages (glibc, krb5, libxml2, libtiff) and 4 high in the API image (`rpm`). Both images now install the OS's security fixes when they're built. Rebuild (`make deploy`) every month or two to pick up new ones.
+5. **The search model has its own Lambda with no data access:** its role can only write its own logs. Search vectors are cached by a hash, never the words, and separately for each household.
 
 ## Fixed in the November 2026 review
 

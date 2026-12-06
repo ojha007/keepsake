@@ -119,7 +119,9 @@ Approximate costs for a family with 50,000 photos (~200 GB) in Sydney:
 
 Archive runs use **Fargate Spot**, spare AWS capacity at a large discount. If AWS takes it back mid-run, the run saves its progress and starts again by itself (after three interruptions in a row it finishes on regular capacity). Turn it off with `archiver_spot = false`. The biggest saving is usually elsewhere: once your old photos are archived and freed, **move to a smaller iCloud+ plan**.
 
-A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terraform.tfvars`) emails you at 85% of actual spend and when the forecast goes over.
+A monthly **AWS budget** (default US$10, `monthly_budget_usd` in `infra/terraform.tfvars`) emails you at 85% of actual spend and when the forecast goes over. **Settings → Storage & savings** shows last month's actual AWS bill by service, fetched once a month.
+
+**The first month costs the most.** Every photo is uploaded to Deep Archive (charged per file), analysed and indexed once. For example, a library of about 160 GB came to about US$13 in its first month: archive runs ~US$6, one-off uploads and indexing ~US$4, tax ~US$1. The month after, it was under US$1 for the first week. After that it's mostly storage plus one archive run a month, about US$1–2 a month for that library.
 
 ## Security and privacy
 

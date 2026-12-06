@@ -10,7 +10,7 @@ bursts come from the asset record; panoramas, slo-mo and time-lapse from Apple's
 """
 from icloud.assets import Asset, Version, clean_name, to_asset, version_names
 from icloud.client import ICloud
-from icloud.refusals import TERMS, AuthFailed, AuthNeeded, explain, refusal
+from icloud.refusals import TERMS, AuthFailed, AuthNeeded, PhotosUnavailable, cause_chain, explain, refusal
 
-__all__ = ["TERMS", "Asset", "AuthFailed", "AuthNeeded", "ICloud", "Version", "clean_name", "explain", "refusal",
-           "to_asset", "version_names"]
+__all__ = ["TERMS", "Asset", "AuthFailed", "AuthNeeded", "ICloud", "PhotosUnavailable", "Version", "cause_chain",
+           "clean_name", "explain", "refusal", "to_asset", "version_names"]

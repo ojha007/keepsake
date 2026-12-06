@@ -1,6 +1,8 @@
 """Signing in and out (WorkOS AuthKit, see auth.py), who am I, and the household's name."""
 from __future__ import annotations
 
+import json
+
 import auth
 import media
 import store
@@ -23,6 +25,17 @@ def callback(req: Request):
 def logout(req: Request):
     resp = auth.logout(req.event)
     resp["cookies"] = [*resp.get("cookies", []), *media.clear()]
+    return resp
+
+
+@router.post("/api/auth/logout-all", access=Access.MEMBER)
+def logout_all(req: Request):
+    """Sign out on every device (a lost phone, a shared computer), this one included."""
+    n = auth.end_all_sessions(req.email)
+    resp = auth.logout(req.event)
+    resp["cookies"] = [*resp.get("cookies", []), *media.clear()]
+    body = json.loads(resp["body"])
+    resp["body"] = json.dumps({**body, "ended": max(n, 1)})
     return resp
 
 

@@ -124,6 +124,7 @@ def account_run(req: Request, aid: str):
         raise HttpError(409, "Connect this iCloud account first")
     if (a.get("last_run") or {}).get("state") in accounts.RUNNING:
         raise HttpError(409, "An archive run is already in progress")
+    store.update_account(req.household, aid, auto_retries=0)  # someone's watching: a fresh set of automatic retries
     accounts.start(a, "archive")
     return _fresh(req, aid)
 

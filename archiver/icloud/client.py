@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Iterator
 
 from icloud.assets import SMART_ALBUMS, Asset, Version, to_asset
 from icloud.links import refresh_links
-from icloud.refusals import AuthFailed, AuthNeeded, refusal
+from icloud.refusals import AuthFailed, AuthNeeded, PhotosUnavailable, cause_chain, photos_refusal, refusal
 from icloud.streaming import download
 
 log = logging.getLogger("keepsake.icloud")
+# Opening iCloud Photos: Apple sometimes refuses for a few minutes (a library that's re-indexing, a session that needs
+# refreshing). Waits between tries, in seconds: about 9 minutes in all before giving up for today.
+PHOTOS_WAITS = (15, 45, 120, 360)
 
 
 class ICloud:
@@ -18,6 +22,7 @@ class ICloud:
     def __init__(self, apple_id: str, password: str, cookie_dir: str):
         self.apple_id, self.password, self.cookie_dir = apple_id, password, cookie_dir
         self.api = None
+        self._photos = None
 
     # ---------- sign in ----------
     def connect(self, ask_code: Callable[[], str | None] | None = None) -> None:
@@ -48,10 +53,49 @@ class ICloud:
             self.api.trust_session()
 
     # ---------- photos ----------
+    @property
+    def photos(self):
+        """The iCloud Photos service, opened once. (pyicloud's own `api.photos` asks Apple for Photos access again
+        every time it's read, which was one extra request per downloaded file.)"""
+        if self._photos is None:
+            self._photos = self.open_photos()
+        return self._photos
+
+    def open_photos(self, waits: tuple[int, ...] = PHOTOS_WAITS, sleep: Callable[[float], None] = time.sleep):
+        """Open iCloud Photos, retrying with a refreshed session. Raises PhotosUnavailable with words for the
+        account card, and logs Apple's actual answer (which pyicloud hides behind "Photos service not available")."""
+        last: Exception | None = None
+        for i in range(len(waits) + 1):
+            try:
+                return self.api.photos
+            except Exception as e:  # noqa: BLE001 - classified below
+                last = e
+                log.warning("iCloud Photos wouldn't open (try %d of %d): %s", i + 1, len(waits) + 1, cause_chain(e))
+            if hasattr(self.api, "_photos"):
+                self.api._photos = None  # let pyicloud build the service again from scratch
+            if i == len(waits):
+                break
+            sleep(waits[i])
+            self._refresh_session()
+        raise PhotosUnavailable(photos_refusal(last)) from last
+
+    def _refresh_session(self) -> None:
+        """Validate the saved session again: this refreshes Apple's list of service addresses for the account."""
+        auth = getattr(self.api, "authenticate", None)
+        if auth is None:
+            return
+        try:
+            auth()
+        except Exception as e:  # noqa: BLE001 - the next try says whether it mattered
+            log.warning("couldn't refresh the iCloud session: %s", cause_chain(e))
+            return
+        if getattr(self.api, "requires_2fa", False) or getattr(self.api, "requires_2sa", False):
+            raise AuthNeeded("Apple wants you to sign in again")
+
     def assets(self, on_progress: Callable[[int], None] | None = None) -> Iterator[Asset]:
         """Every photo and video in the library (newest first)."""
         n = 0
-        for p in self.api.photos.all:
+        for p in self.photos.all:
             try:
                 yield to_asset(p)
             except Exception as e:  # noqa: BLE001 - one odd record must not stop the listing
@@ -65,7 +109,7 @@ class ICloud:
         """Asset ID -> Apple media types, from Apple's smart albums (Panoramas, Slo-mo, ...). Best effort:
         an album that can't be listed is skipped."""
         out: dict[str, set[str]] = {}
-        albums = self.api.photos.albums
+        albums = self.photos.albums
         for name, tag in SMART_ALBUMS.items():
             try:
                 album = albums.find(name) if hasattr(albums, "find") else albums[name]
@@ -78,8 +122,7 @@ class ICloud:
         return out
 
     def _chunks(self, url: str) -> Iterator[bytes]:
-        photos = self.api.photos
-        client = getattr(photos, "private_client", None)
+        client = getattr(self.photos, "private_client", None)
         if client is not None and hasattr(client, "download_asset_stream"):
             try:
                 yield from client.download_asset_stream(url, chunk_size=1 << 20)
@@ -93,7 +136,7 @@ class ICloud:
 
     def refresh(self, assets: list[Asset]) -> None:
         """Fresh download links for these assets (links.py)."""
-        refresh_links(self.api, assets)
+        refresh_links(self.photos, assets)
 
     def download(self, v: Version, dest: str, attempts: int = 4, on_retry: Callable[[], None] | None = None) -> str:
         """Stream one file to dest (streaming.py). Returns its SHA-256."""

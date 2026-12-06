@@ -17,6 +17,7 @@ Who may sign in is decided here, not in WorkOS:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -102,6 +103,44 @@ def _safe_next(path: str | None) -> str:
     return path[:1000]
 
 
+# ---------- sessions ----------
+# The table only holds a hash of each session cookie, so a copy of the table (a backup, an export) can't be used to
+# sign in. Each session is also listed under its person (USERSESS#<email>) for "Sign out everywhere".
+def _session_key(sid: str) -> dict:
+    return {"pk": "SESSION#h:" + hashlib.sha256(sid.encode()).hexdigest(), "sk": "META"}
+
+
+def _new_session(sid: str, item: dict) -> None:
+    key = _session_key(sid)
+    store.table().put_item(Item={**key, **item})
+    store.table().put_item(Item={"pk": f"USERSESS#{item['email']}", "sk": key["pk"], "ttl": item["ttl"]})
+
+
+def _load_session(sid: str) -> dict | None:
+    """The session for this cookie. Sessions from before December 2026 (stored under the raw cookie value) aren't
+    accepted any more: everyone signs in once more, and any copy of those old values is useless. Their rows expire
+    by themselves (TTL)."""
+    return store.get(_session_key(sid)["pk"]) if sid else None
+
+
+def _end_session(sid: str, email: str | None = None) -> None:
+    key = _session_key(sid)
+    store.table().delete_item(Key=key)
+    if email:
+        store.table().delete_item(Key={"pk": f"USERSESS#{email}", "sk": key["pk"]})
+
+
+def end_all_sessions(email: str) -> int:
+    """Sign this person out on every device. Returns how many sessions ended."""
+    from boto3.dynamodb.conditions import Key
+
+    rows = store.query_all(KeyConditionExpression=Key("pk").eq(f"USERSESS#{email}"))
+    for r in rows:
+        store.table().delete_item(Key={"pk": r["sk"], "sk": "META"})
+        store.table().delete_item(Key={"pk": r["pk"], "sk": r["sk"]})
+    return len(rows)
+
+
 # ---------- flow ----------
 def login(event: dict) -> dict:
     if not WORKOS_CLIENT_ID:
@@ -145,10 +184,9 @@ def callback(event: dict) -> dict:
         ExpressionAttributeValues={":a": "active", ":u": user.get("id"), ":f": user.get("first_name") or "", ":t": store.now()})
 
     sid = secrets.token_urlsafe(32)
-    store.table().put_item(Item={
-        "pk": f"SESSION#{sid}", "sk": "META", "email": email, "household": hid, "user_id": user.get("id"),
-        "workos_session": _claim(result.get("access_token"), "sid"), "created": store.now(),
-        "ttl": store.now() + SESSION_DAYS * 86400})
+    _new_session(sid, {"email": email, "household": hid, "user_id": user.get("id"),
+                       "workos_session": _claim(result.get("access_token"), "sid"), "created": store.now(),
+                       "ttl": store.now() + SESSION_DAYS * 86400})
     print(json.dumps({"level": "info", "msg": "signed in", "household": hid, "role": member["role"]}))
     return redirect(pending.get("next", "/"), [clear_state, cookie(SESSION_COOKIE, sid, SESSION_DAYS * 86400)])
 
@@ -172,9 +210,9 @@ def admit(email: str) -> str | None:
 
 def logout(event: dict) -> dict:
     sid = read_cookie(event, SESSION_COOKIE)
-    session = store.get(f"SESSION#{sid}") if sid else None
+    session = _load_session(sid) if sid else None
     if sid:
-        store.table().delete_item(Key={"pk": f"SESSION#{sid}", "sk": "META"})
+        _end_session(sid, session.get("email") if session else None)
     url = f"{PUBLIC_URL}/signin"
     if session and session.get("workos_session"):
         url = f"{WORKOS_API}/user_management/sessions/logout?" + urllib.parse.urlencode(
@@ -186,12 +224,12 @@ def logout(event: dict) -> dict:
 def current_user(event: dict) -> dict:
     """The signed-in user for this request: {email, household, role, user_id}. Raises AuthError(401)."""
     sid = read_cookie(event, SESSION_COOKIE)
-    session = store.get(f"SESSION#{sid}") if sid else None
+    session = _load_session(sid) if sid else None
     if not session or session.get("ttl", 0) < store.now():
         raise AuthError(401, "Please sign in")
     member = store.get_member(session["household"], session["email"])
     if not member:  # removed from the family since signing in
-        store.table().delete_item(Key={"pk": f"SESSION#{sid}", "sk": "META"})
+        _end_session(sid, session["email"])
         raise AuthError(401, "Your access has been removed")
     return {"email": session["email"], "household": session["household"], "role": member["role"],
             "user_id": session.get("user_id")}

@@ -53,14 +53,16 @@ def _location(place: dict | None) -> dict | None:
 @router.post("/api/items/{item}/restore", access=Access.MEMBER)
 def item_restore(req: Request, item_id: str):
     it = guards.item(req, item_id)
+    originals.reserve(req.household, sum(int(f.get("size") or 0) for f in it.get("files", [])))
     started = sum(originals.restore(f["key"]) for f in it.get("files", []))
     return {"started": started, "message": RESTORE_MESSAGE}
 
 
 @router.post("/api/items/restore", access=Access.MEMBER)
 def items_restore(req: Request):
-    started = sum(originals.restore(f["key"]) for it in guards.items(req, guards.body_item_ids(req))[:MAX_RESTORE]
-                  for f in it.get("files", []))
+    files = [f for it in guards.items(req, guards.body_item_ids(req))[:MAX_RESTORE] for f in it.get("files", [])]
+    originals.reserve(req.household, sum(int(f.get("size") or 0) for f in files))
+    started = sum(originals.restore(f["key"]) for f in files)
     return {"started": started, "message": RESTORE_MESSAGE}
 
 

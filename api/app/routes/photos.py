@@ -15,6 +15,10 @@ from web.router import Access, router
 MAX_PEOPLE_CANDIDATES = 4000
 SCENE_TOP_K = 100
 SEARCH_LIMIT = 200
+# How alike a photo and the words must be to count as a match (cosine, jina-clip-v1). Measured on a real library:
+# "at beach" among 1,038 photos of two people -> 50 above it; "snow" 11; made-up words like "xylophone concert" 0.
+MATCH_FLOOR = 0.12
+CLOSEST = 12  # when nothing is a clear match, show this many of the closest, and say so
 
 
 @router.get("/api/timeline", access=Access.MEMBER)
@@ -60,7 +64,12 @@ def search(req: Request):
         found = [i for i in places.between(hid, list(accounts), lo, hi, limit=1000) if not p.videos_only or i["type"] == "video"]
         return {"items": maker.many(found[:SEARCH_LIMIT]), "next": None, "note": note, "parsed": parsed}
 
-    ids = _candidates(hid, accounts, p)
+    ids, weak = _candidates(hid, accounts, p)
+    if weak and ids:
+        what = f'"{p.text}"'
+        who = " and ".join(parsed["people"]) if parsed["people"] else ""
+        note = (f"No clear matches for {what}. These are the closest" + (f" photos of {who}." if who else ".")
+                + (" " + note if note else ""))
     found = store.batch_get_items(ids[:400])
     out = []
     for i in ids:
@@ -82,17 +91,23 @@ def place_vocabulary(household: str) -> dict[str, tuple[str, str]]:
     return {r["name"].lower(): (r["sk"], r["name"]) for r in rows if r.get("name")}
 
 
-def _candidates(hid: str, accounts: set[str], p) -> list[str]:
-    """Photo IDs to consider for a search, best first."""
+def _matches(scored: list[tuple[str, float]]) -> tuple[list[str], bool]:
+    """Best first, only real matches; if there are none, the few closest (and True: they're weak)."""
+    scored = sorted(scored, key=lambda x: x[1], reverse=True)
+    good = [i for i, s in scored if s >= MATCH_FLOOR]
+    return (good, False) if good else ([i for i, _ in scored[:CLOSEST]], True)
+
+
+def _candidates(hid: str, accounts: set[str], p) -> tuple[list[str], bool]:
+    """Photo IDs to consider for a search, best first, and whether they're only the closest (no clear match)."""
     if p.person_ids:
         sets = [store.person_item_ids(pid)[:MAX_PEOPLE_CANDIDATES] for pid in p.person_ids]
         common = set(sets[0]).intersection(*map(set, sets[1:]))
         ordered = [i for i in sets[0] if i in common]  # newest first
         if not (p.text and ordered):
-            return ordered
-        tv = store.embed_text(p.text)
-        return [i for i, _ in sorted(((i, store.cosine(tv, v)) for i, v in store.get_vectors(ordered).items()),
-                                     key=lambda x: x[1], reverse=True)]
+            return ordered, False
+        tv = store.embed_text(p.text, hid)
+        return _matches([(i, store.cosine(tv, v)) for i, v in store.get_vectors(ordered).items()])
     if p.text:
         clauses: list[dict] = []
         if len(accounts) == 1:
@@ -101,11 +116,11 @@ def _candidates(hid: str, accounts: set[str], p) -> list[str]:
             clauses.append({"year": {"$eq": p.year}})
         if p.videos_only:
             clauses.append({"type": {"$eq": "video"}})
-        return [k for k, _ in store.query_vectors(store.embed_text(p.text), SCENE_TOP_K, store.household_filter(hid, *clauses))]
+        return _matches(store.query_vectors(store.embed_text(p.text, hid), SCENE_TOP_K, store.household_filter(hid, *clauses)))
     # a place or a media type: "Pokhara 2023", "selfies", "Japan videos"
     before = f"{p.year + 1}" if p.year else "9999"
     return [r["item_id"] for r in collections.rows(hid, p.place or p.collection, accounts, before, SEARCH_LIMIT)
-            if not p.year or r["sk"] >= str(p.year)]
+            if not p.year or r["sk"] >= str(p.year)], False
 
 
 @router.get("/api/map", access=Access.MEMBER)

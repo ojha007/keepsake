@@ -90,7 +90,7 @@ resource "aws_cloudwatch_metric_alarm" "index_dlq" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
-  for_each            = { indexer = aws_lambda_function.indexer.function_name, api = aws_lambda_function.api.function_name, purge = aws_lambda_function.purge.function_name, worker = aws_lambda_function.worker.function_name }
+  for_each            = { indexer = aws_lambda_function.indexer.function_name, api = aws_lambda_function.api.function_name, purge = aws_lambda_function.purge.function_name, worker = aws_lambda_function.worker.function_name, search = aws_lambda_function.search.function_name }
   alarm_name          = "${local.name}-${each.key}-errors"
   alarm_description   = "The ${each.key} Lambda is failing repeatedly. Check its logs: ./keepsake logs ${each.key}"
   namespace           = "AWS/Lambda"

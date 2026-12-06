@@ -42,6 +42,9 @@ const t = computed(() => data.value?.totals || {});
 const couldFree = computed(() => (data.value?.accounts || []).filter((a) => !a.freeing && a.originals_bytes)
   .reduce((n, a) => n + a.originals_bytes, 0));
 const usd = (n) => (n < 0.01 && n > 0 ? "under US$0.01" : `US$${n.toFixed(2)}`);
+const bill = computed(() => data.value?.bill || null);
+const billMonth = computed(() => bill.value
+  && new Date(`${bill.value.month}-15`).toLocaleDateString(undefined, { month: "long", year: "numeric" }));
 </script>
 
 <template>
@@ -94,6 +97,18 @@ const usd = (n) => (n < 0.01 && n > 0 ? "under US$0.01" : `US$${n.toFixed(2)}`);
         </tbody>
       </table>
 
+      <div v-if="bill" class="bill">
+        <div class="bill-head">
+          <span class="label">AWS bill for {{ billMonth }}</span>
+          <b>{{ bill.unit === "USD" ? usd(bill.total) : `${bill.total.toFixed(2)} ${bill.unit}` }}</b>
+        </div>
+        <ul>
+          <li v-for="l in bill.lines" :key="l.service"><span>{{ l.service }}</span><span>{{ usd(l.usd) }}</span></li>
+        </ul>
+        <p class="note">The whole AWS account, as charged. The month you first archive a big library costs the most
+          (every photo is uploaded and analysed once); after that it's mostly storage.</p>
+      </div>
+
       <p class="muted small fine">Estimate: deep storage about US${{ data.prices.archive_gb }}/GB and previews US${{ data.prices.standard_gb }}/GB a month,
         plus a few cents for running Keepsake. Your full bill, including other AWS use, is in the
         <a href="https://console.aws.amazon.com/billing/home#/bills" target="_blank" rel="noopener">AWS billing console</a>;
@@ -121,4 +136,10 @@ const usd = (n) => (n < 0.01 && n > 0 ? "under US$0.01" : `US$${n.toFixed(2)}`);
 .per th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 0; }
 .per td { padding: 6px 0; border-top: 1px solid var(--line); }
 .fine { margin: 8px 0 0; }
+.bill { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 4px 0 10px; }
+.bill-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.bill-head b { font-size: 20px; font-family: var(--font-display); }
+.bill ul { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; }
+.bill li { display: flex; justify-content: space-between; padding: 4px 0; border-top: 1px solid var(--line); }
+.bill li span:last-child { font-variant-numeric: tabular-nums; }
 </style>

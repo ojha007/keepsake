@@ -150,7 +150,7 @@ ${B}Setup${N}
 ${B}Everyday${N} (iCloud accounts, family and runs are managed in the web app)
   ./keepsake open                      print the web app address
   ./keepsake status                    web address and indexing health
-  ./keepsake logs <archiver|indexer|api|purge|worker> [account]   follow logs
+  ./keepsake logs <archiver|indexer|api|purge|worker|search> [account]   follow logs
   ./keepsake stop [account]            stop archive runs in progress (everything finished is kept)
 
 ${B}Advanced${N}
@@ -207,7 +207,7 @@ push_api() {
   ecr_login "$repo"
   # Lambda needs a single-arch image manifest (no provenance/SBOM attestations)
   docker buildx build --platform linux/arm64 --provenance=false --sbom=false -t "$repo:latest" --push "$ROOT/api"
-  for fn in indexer api purge worker; do
+  for fn in indexer api purge worker search; do
     if aws lambda get-function --function-name "$project-$fn" >/dev/null 2>&1; then
       aws lambda update-function-code --function-name "$project-$fn" --image-uri "$repo:latest" --publish >/dev/null
       ok "Updated Lambda $project-$fn"
@@ -311,8 +311,8 @@ cmd_logs() {
   local what="${1:-archiver}" project; project="$(setting project keepsake)"
   case "$what" in
     archiver) aws logs tail "$(tf_out log_group)" --follow --since 6h ${2:+--filter-pattern "\"[$2]\""} ;;
-    indexer|api|purge|worker) aws logs tail "/aws/lambda/$project-$what" --follow --since 1h ;;
-    *) die "usage: ./keepsake logs <archiver [account]|indexer|api|purge|worker>" ;;
+    indexer|api|purge|worker|search) aws logs tail "/aws/lambda/$project-$what" --follow --since 1h ;;
+    *) die "usage: ./keepsake logs <archiver [account]|indexer|api|purge|worker|search>" ;;
   esac
 }
 
