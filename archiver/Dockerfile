@@ -46,6 +46,8 @@ COPY --chmod=0755 archive.py ledger.py archive.sh make_previews.py analyze.py st
 COPY archiving /opt/keepsake/archiving
 COPY icloud /opt/keepsake/icloud
 COPY previewing /opt/keepsake/previewing
+# the archiver user must be able to read the code whatever the files' permissions were on the computer that built it
+RUN chmod -R a+rX /opt/keepsake
 ENV PATH=/opt/keepsake:$PATH
 
 USER archiver
