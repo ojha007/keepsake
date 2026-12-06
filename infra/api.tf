@@ -17,7 +17,7 @@ locals {
   common_lambda_statements = [
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:${var.region}:${data.aws_caller_identity.me.account_id}:log-group:/aws/lambda/${var.project}-*:*" },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem"], Resource = [aws_dynamodb_table.photos.arn, "${aws_dynamodb_table.photos.arn}/index/*"] },
-    { Effect = "Allow", Action = ["s3vectors:PutVectors", "s3vectors:GetVectors", "s3vectors:QueryVectors"], Resource = [aws_s3vectors_index.photos.index_arn, aws_s3vectors_index.faces.index_arn] },
+    { Effect = "Allow", Action = ["s3vectors:PutVectors", "s3vectors:GetVectors", "s3vectors:QueryVectors", "s3vectors:ListVectors"], Resource = [aws_s3vectors_index.photos.index_arn, aws_s3vectors_index.faces.index_arn] },
   ]
 }
 
