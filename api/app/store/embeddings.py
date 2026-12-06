@@ -34,8 +34,12 @@ def load():
     if _text_model is None:
         from fastembed import TextEmbedding
 
-        kw = {"specific_model_path": QUANTIZED_DIR} if os.path.isdir(QUANTIZED_DIR) else {}
-        _text_model = TextEmbedding(EMBED_MODEL, cache_dir=f"{MODELS_DIR}/fastembed", local_files_only=True, **kw)
+        if os.path.isdir(QUANTIZED_DIR):
+            # fastembed still wants a cache folder it can create; Lambda's /opt is read-only, /tmp isn't
+            _text_model = TextEmbedding(EMBED_MODEL, cache_dir="/tmp/fastembed", local_files_only=True,
+                                        specific_model_path=QUANTIZED_DIR)
+        else:
+            _text_model = TextEmbedding(EMBED_MODEL, cache_dir=f"{MODELS_DIR}/fastembed", local_files_only=True)
     return _text_model
 
 
