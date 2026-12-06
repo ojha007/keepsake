@@ -95,7 +95,7 @@ test: test-api test-web ## Run all tests (in Docker)
 
 test-api: ## Backend tests (Python, in Docker)
 	@docker run --rm -v "$(CURDIR):/src" -w /src $(PY_IMAGE) sh -c \
-	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" "pyicloud==2026.10.1" "cryptography==50.0.2" "pillow==12.3.0" "pillow-heif==1.8.1" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
+	  'pip install -q --root-user-action=ignore "boto3==1.43.114" "moto[dynamodb,s3,ssm]" "pyicloud==2026.10.1" "cryptography==50.0.2" "pillow==12.3.0" "pillow-heif==1.8.1" "numpy==2.5.5" pytest && pytest -q api/tests archiver/tests && python -m py_compile archiver/*.py'
 
 test-web: ## Web app tests (Vue, in Docker)
 	@bin/npm ci --loglevel=error

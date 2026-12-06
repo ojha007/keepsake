@@ -15,6 +15,7 @@ export function createKeepsakeRouter() {
       { path: "/deleted", name: "deleted", component: () => import("./views/PlaceView.vue"), meta: { title: "Recently Deleted", place: "deleted" } },
       { path: "/collections/:id", name: "collection", component: () => import("./views/CollectionView.vue"), meta: { title: "Media types" } },
       { path: "/trips/:id", name: "trip", component: () => import("./views/TripView.vue"), meta: { title: "Trip" } },
+      { path: "/duplicates", name: "duplicates", component: () => import("./views/DuplicatesView.vue"), meta: { title: "Possible duplicates" } },
       { path: "/map", name: "map", component: () => import("./views/MapView.vue"), meta: { title: "Map" } },
       { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings" } },
       { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue"), meta: { title: "Set up", bare: true } },

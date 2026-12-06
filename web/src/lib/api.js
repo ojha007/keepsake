@@ -70,6 +70,10 @@ export const api = {
   personItems: (id, before) => request(`/api/people/${id}/items${qs({ before })}`),
   updatePerson: (id, changes) => request(`/api/people/${id}`, { method: "PATCH", body: changes }),
   mergePerson: (id, into) => request(`/api/people/${id}/merge`, { method: "POST", body: { into } }),
+  faceSuggestions: () => request("/api/faces/suggestions"),
+  notSamePerson: (id, other) => request(`/api/people/${id}/not-same`, { method: "POST", body: { other } }),
+  duplicates: (from) => request(`/api/duplicates${qs({ from })}`),
+  notDuplicates: (itemIds) => request("/api/duplicates/dismiss", { method: "POST", body: { item_ids: itemIds } }),
 
   accounts: () => request("/api/accounts"),
   account: (id) => request(`/api/accounts/${id}`),

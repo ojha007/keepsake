@@ -81,8 +81,8 @@ Almost everything happens in the web app:
 | Where | What |
 |---|---|
 | **Photos** | **Years · Months · Days · All Photos** like Apple Photos (Years and Months are photo cards: tap one to go a level deeper), **Whole / Squares / List** layouts, a **year rail** on the right to jump anywhere in your library (drag it, or tap a year), and your whole library by month (recent photos too, marked "still in iCloud"), **On this day** memories, search, play videos and Live Photos, **Get originals** back from deep storage |
-| **People** | Name faces, add nicknames (`son, my son`), **This is me**, merge duplicates |
-| **Albums** | Your **Favourites** (each person has their own) and shared family albums. **Share** an album with a link that works without an account (for 1 day to 90 days; turn it off any time) |
+| **People** | Name faces, add nicknames (`son, my son`), **This is me**, merge duplicates. **Same person?** asks about face groups that look alike (a child at different ages often ends up in several): one tap brings their photos together, so searches by name find them all |
+| **Albums** | Your **Favourites** (each person has their own) and shared family albums. **Share** an album with a link that works without an account (for 1 day to 90 days; turn it off any time). **Possible duplicates** lists bursts and photos saved twice, with the best one picked to keep |
 | **Select** (on any grid) | Tap **Select**, or long-press a photo on a phone, to favourite, add to an album, download as a zip, or get originals back for many photos at once |
 | **Map** | Every photo with a location, clustered; the photos in view are listed under the map |
 | **Settings → iCloud accounts** | Connect / **Reconnect** (when Apple asks again, about every 2 months), **Archive now**, how long to keep in iCloud, **Free up iCloud space**, **Show recent photos**, pause, **Watch live** (what the archiver is doing right now, with a progress bar), run **History** |

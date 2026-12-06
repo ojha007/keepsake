@@ -100,6 +100,11 @@ async function create() {
           <span class="tname">Hidden</span>
           <span class="tcount muted">{{ places ? places.hidden.toLocaleString() : "" }}</span>
         </RouterLink>
+        <RouterLink to="/duplicates" class="type util">
+          <Icon name="photos" :size="24" class="uicon" />
+          <span class="tname">Possible duplicates</span>
+          <span class="tcount muted"></span>
+        </RouterLink>
         <RouterLink v-if="session.admin" to="/deleted" class="type util">
           <Icon name="trash" :size="24" class="uicon" />
           <span class="tname">Recently Deleted</span>

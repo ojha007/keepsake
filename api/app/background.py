@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import jobs
-from services import albums, backfill, billing, library, merge, storage, tasks, trips
+from services import albums, backfill, billing, duplicates, library, merge, same_person, storage, tasks, trips
 
 
 def daily(job: dict) -> dict:
@@ -41,6 +41,8 @@ JOBS: dict[str, Callable[[dict], object]] = {
     "move_photos": library.move_photos,
     "clear_album": albums.clear_album,
     "trips": trips.update_trips,
+    "same_person": same_person.compute,       # People page: "Same person?" suggestions
+    "duplicates": duplicates.compute,         # Albums > Possible duplicates
 }
 
 

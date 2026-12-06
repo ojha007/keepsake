@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import FaceAvatar from "@/components/people/FaceAvatar.vue";
 import PersonSheet from "@/components/people/PersonSheet.vue";
+import SamePersonCard from "@/components/people/SamePersonCard.vue";
 import { api } from "@/lib/api.js";
 import { plural } from "@/lib/format.js";
 import { toastError } from "@/lib/session.js";
@@ -44,6 +45,7 @@ function onChanged() {
       Keepsake groups faces automatically. Name the people you know and add nicknames like <b>son</b> or <b>Grandma</b>,
       so searches like “Grandma at the beach” work. Tap <b>This is me</b> on your own face.
     </p>
+    <SamePersonCard @merged="load" />
     <label class="check"><input v-model="showAll" type="checkbox" /> Include people seen only once or twice</label>
 
     <p v-if="loading" class="muted">Loading…</p>

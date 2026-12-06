@@ -206,6 +206,11 @@ last day away, including ones without a location.
 | `QVEC#<sha256>` | `META` | a cached search vector (float32 bytes), keyed by a hash of household + words (TTL 180 days) |
 | `RESTORES#<hh>` | `<YYYY-MM-DD>` | bytes of originals asked back today, for the daily limit (TTL) |
 | `BILL` | `<YYYY-MM>` | last month's AWS bill by service, fetched once a month from Cost Explorer (not in hosted mode) |
+| `FACESUGG#<hid>` | `LIST` | "Same person?" suggestions: face groups whose average faces are 0.45+ alike, worked out by the `same_person` job (at most daily, when the People page asks) |
+| `NOTSAME#<hid>` | `<pid>#<pid>` | two people someone said are different, never suggested again |
+| `DUPS#<hid>` | `INFO` / `PAGE#<n>` | possible duplicates: groups of photos whose scene vectors are 0.97+ alike, from the `duplicates` job (at most daily, when the page asks; ~40 s for 20,000 photos) |
+| `DUPOK#<hid>` | `<hash of the group's ids>` | a group someone said isn't duplicates |
+| `FACESUGG#<hid>` / `DUPS#<hid>` | `QUEUED` | when the job was last started, so it's queued at most once an hour |
 
 Account rows also carry `storage` (originals, previews and video sizes, counted daily by the `daily` job) and `delete_enabled_at`, used for **Storage & savings**.
 

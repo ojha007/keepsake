@@ -4,6 +4,7 @@ from routes import (  # noqa: F401 - imported to register their routes
     accounts,
     albums,
     collections,
+    duplicates,
     items,
     library,
     members,

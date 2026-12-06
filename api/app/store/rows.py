@@ -62,3 +62,22 @@ def add_count(pk: str, sk: str, n: int, attr: str = "count") -> None:
     """Add n (may be negative) to a counter attribute."""
     table().update_item(Key={"pk": pk, "sk": sk}, UpdateExpression="ADD #c :n",
                         ExpressionAttributeNames={"#c": attr}, ExpressionAttributeValues={":n": n})
+
+
+def claim_once(pk: str, sk: str, seconds: int) -> bool:
+    """True at most once every `seconds` for this key (e.g. "start this background job, unless it was started
+    within the hour"). Atomic, so two requests at the same moment can't both get True."""
+    from botocore.exceptions import ClientError
+
+    from store.clients import table
+
+    try:
+        table().update_item(Key={"pk": pk, "sk": sk}, UpdateExpression="SET #t = :n",
+                            ConditionExpression="attribute_not_exists(#t) OR #t < :ago",
+                            ExpressionAttributeNames={"#t": "at"},
+                            ExpressionAttributeValues={":n": now(), ":ago": now() - seconds})
+        return True
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return False

@@ -35,6 +35,7 @@ from web.router import Access, router  # noqa: E402
 
 VOCAB = ["park", "beach", "snow", "birthday"]
 FACE = {name: [1.0 if j == i else 0.0 for j in range(8)] for i, name in enumerate(["amir", "son", "partner", "stranger"])}
+FACE["son_older"] = [0.0, 0.48, 0.0, 0.0, 0.0, 0.0, (1 - 0.48 ** 2) ** 0.5, 0.0]  # too unlike to be grouped, alike enough to ask
 
 
 def vec_for(text, household=""):
@@ -56,6 +57,15 @@ class FakeVectors:
     def get_vectors(self, indexName, keys, **_):
         v = self.idx.get(indexName, {})
         return {"vectors": [{"key": k, "data": {"float32": v[k][0]}} for k in keys if k in v]}
+
+    def list_vectors(self, indexName, maxResults=1000, nextToken=None, **_):
+        rows = list(self.idx.get(indexName, {}).items())
+        start = int(nextToken or 0)
+        page = rows[start:start + maxResults]
+        out = {"vectors": [{"key": k, "data": {"float32": d}, "metadata": m} for k, (d, m) in page]}
+        if start + maxResults < len(rows):
+            out["nextToken"] = str(start + maxResults)
+        return out
 
     def query_vectors(self, indexName, queryVector, topK, filter=None, **_):
         def ok(meta, f):
@@ -1210,3 +1220,79 @@ def test_last_months_aws_bill_is_fetched_once_a_month(env):
     bill = call("GET", "/api/storage", sid=sid)[1]["bill"]
     assert bill["month"] == "2026-11" and bill["total"] == 12.11
     assert [line["service"] for line in bill["lines"]] == ["Archive runs (Fargate)", "Storage (S3)", "Tax"]
+
+
+def test_same_person_suggestions(env):
+    _, sid = sign_in(env, "owner@x.com")
+    for i in range(4):
+        add_item(10 + i, "home", "amir", f"2015-0{i + 1}-01T10:00:00Z", "park", "son")
+    for i in range(3):
+        add_item(20 + i, "home", "amir", f"2022-0{i + 1}-01T10:00:00Z", "beach", "son_older")
+    for i in range(2):
+        add_item(30 + i, "home", "amir", f"2023-0{i + 1}-01T10:00:00Z", "snow", "partner")
+    add_item(90, "otherfam", "x", "2023-05-01T10:00:00Z", "snow", "son_older")
+    ppl = {p["count"]: p["id"] for p in call("GET", "/api/people", {"all": "1"}, sid=sid)[1]["people"]}
+    son, older, partner = ppl[4], ppl[3], ppl[2]
+    call("PATCH", f"/api/people/{son}", body={"name": "Adrian"}, sid=sid)
+
+    st, r, _ = call("GET", "/api/faces/suggestions", sid=sid)
+    assert st == 200 and r["state"] == "working"  # the first look runs in the background
+    st, r, _ = call("GET", "/api/faces/suggestions", sid=sid)
+    assert r["state"] == "ready" and len(r["pairs"]) == 1
+    pair = r["pairs"][0]
+    assert pair["into"]["id"] == son and pair["into"]["name"] == "Adrian" and pair["from"]["id"] == older  # into the named one
+    assert 0.45 <= pair["score"] < 0.5 and pair["from"]["count"] == 3
+    assert partner not in (pair["into"]["id"], pair["from"]["id"])  # different people aren't suggested
+
+    # "Not the same" is remembered; merging makes the suggestion go away too.
+    assert call("POST", f"/api/people/{older}/not-same", body={"other": son}, sid=sid)[0] == 200
+    assert call("GET", "/api/faces/suggestions", sid=sid)[1]["pairs"] == []
+    assert call("POST", f"/api/people/{older}/not-same", body={"other": "nobody00000"}, sid=sid)[0] == 404
+
+
+def test_same_person_follows_merges(env):
+    _, sid = sign_in(env, "owner@x.com")
+    for i in range(2):
+        add_item(10 + i, "home", "amir", f"2015-0{i + 1}-01T10:00:00Z", "park", "son")
+        add_item(20 + i, "home", "amir", f"2022-0{i + 1}-01T10:00:00Z", "beach", "son_older")
+    call("GET", "/api/faces/suggestions", sid=sid)
+    pair = call("GET", "/api/faces/suggestions", sid=sid)[1]["pairs"][0]
+    assert call("POST", f"/api/people/{pair['from']['id']}/merge", body={"into": pair["into"]["id"]}, sid=sid)[0] == 200
+    assert call("GET", "/api/faces/suggestions", sid=sid)[1]["pairs"] == []
+    assert len(call("GET", f"/api/people/{pair['into']['id']}/items", sid=sid)[1]["items"]) == 4
+
+
+def test_possible_duplicates(env):
+    _, sid = sign_in(env, "owner@x.com")
+    a = add_item(1, "home", "amir", "2019-06-01T10:00:00Z", "beach")
+    b = add_item(2, "home", "amir", "2019-06-01T10:00:02Z", "beach", width=4000, height=3000)
+    c = add_item(3, "home", "amir", "2019-06-01T10:00:04Z", "beach")
+    add_item(4, "home", "amir", "2019-06-02T10:00:00Z", "park")  # different scene
+    d = add_item(5, "home", "amir", "2021-01-01T10:00:00Z", "snow")
+    e = add_item(6, "home", "amir", "2021-01-01T10:00:01Z", "snow")
+    add_item(7, "otherfam", "x", "2021-01-01T10:00:01Z", "snow")  # another household's copy
+
+    st, r, _ = call("GET", "/api/duplicates", sid=sid)
+    assert st == 200 and r["state"] == "working"
+    st, r, _ = call("GET", "/api/duplicates", sid=sid)
+    assert r["state"] == "ready" and r["total"] == 2 and r["extra"] == 3 and r["next"] is None
+    groups = [[i["id"] for i in g["items"]] for g in r["groups"]]
+    assert groups == [[d, e], [a, b, c]]  # newest first, each in the order taken
+    assert r["groups"][1]["keep"] == b  # the biggest
+
+    # Delete the others: the group is gone. "Not duplicates" is remembered.
+    assert call("POST", "/api/items/trash", body={"item_ids": [a, c]}, sid=sid)[0] == 200
+    assert [len(g["items"]) for g in call("GET", "/api/duplicates", sid=sid)[1]["groups"]] == [2]
+    assert call("POST", "/api/duplicates/dismiss", body={"item_ids": [d, e]}, sid=sid)[0] == 200
+    assert call("GET", "/api/duplicates", sid=sid)[1]["groups"] == []
+    assert call("POST", "/api/duplicates/dismiss", body={"item_ids": [d]}, sid=sid)[0] == 400
+
+
+def test_duplicates_pages_and_groups():
+    import numpy as np
+
+    from services import duplicates
+    m = np.array([[1, 0, 0], [0.999, 0.04, 0], [0, 1, 0], [0.03, 0.999, 0], [0, 0, 1]], dtype=np.float32)
+    m /= np.linalg.norm(m, axis=1, keepdims=True)
+    assert sorted(map(sorted, duplicates.find_groups(list("abcde"), m))) == [["a", "b"], ["c", "d"]]
+    assert duplicates.group_key(["x", "y"]) == duplicates.group_key(["y", "x"])
